@@ -1,0 +1,6 @@
+**/target/
+**/*.wasm
+.env
+.env.*
+!.env.example
+contracts/dojo_dev.toml

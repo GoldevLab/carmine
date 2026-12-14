@@ -1,0 +1,5 @@
+client/target
+contracts/target
+**/.env
+contracts/dojo_dev.toml
+.git

@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = ["crates/carmine"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.87"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+glam = { version = "0.30", features = ["bytemuck"] }
+anyhow = "1"
+log = "0.4"
+pollster = "0.4"
+winit = "0.30"
+env_logger = "0.11"
+
+# Same render stack as Astral Clash and Shellbound.
+motor-core = { path = "../../motor/crates/motor-core" }
+motor-gpu = { path = "../../motor/crates/motor-gpu" }
+
+[profile.release]
+lto = "thin"
+overflow-checks = true
+opt-level = "s"

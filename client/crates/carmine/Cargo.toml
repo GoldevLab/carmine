@@ -1,0 +1,40 @@
+[package]
+name = "carmine"
+description = "Heads-up hold'em on the Astral Clash motor. Cairo settles the hand."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "carmine"
+path = "src/main.rs"
+
+[features]
+# The Docker build pins motor 414511b, before the extended scene and material fields.
+default = ["extended-lighting"]
+extended-lighting = []
+
+[dependencies]
+motor-core.workspace = true
+motor-gpu.workspace = true
+anyhow.workspace = true
+glam.workspace = true
+log.workspace = true
+png = "0.18"
+winit.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+env_logger.workspace = true
+pollster.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+console_error_panic_hook = "0.1"
+console_log = "1"
+js-sys = "0.3"
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "CssStyleDeclaration"] }

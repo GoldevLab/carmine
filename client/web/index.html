@@ -1,0 +1,525 @@
+<!DOCTYPE html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#140306" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta
+      name="description"
+      content="Carmine — Texas Hold'em heads-up contra Noir. WebGPU y Rust."
+    />
+    <title>Carmine</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #140306;
+        --red: #c41622;
+        --gold: #edc261;
+        --cream: #f4eee6;
+        --muted: #c9a3a6;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: var(--bg);
+        color: var(--cream);
+        font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+        touch-action: none;
+        user-select: none;
+      }
+      #carmine-canvas {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        max-width: 100%;
+        max-height: 100%;
+        display: block;
+        outline: none;
+        background: var(--bg);
+      }
+      #loader {
+        position: fixed;
+        inset: 0;
+        z-index: 20;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        padding: 24px;
+        text-align: center;
+        background:
+          radial-gradient(ellipse at 50% 40%, rgba(196, 22, 34, 0.28), transparent 55%),
+          linear-gradient(180deg, #1a0508 0%, #070203 100%);
+        transition: opacity 0.35s ease, visibility 0.35s ease;
+      }
+      #loader.hidden,
+      #gate.hidden {
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+      }
+      #gate {
+        position: fixed;
+        inset: 0;
+        z-index: 30;
+        overflow: auto;
+        touch-action: auto;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px 16px;
+        background:
+          radial-gradient(ellipse at 50% 30%, rgba(196, 22, 34, 0.32), transparent 52%),
+          linear-gradient(180deg, #1a0508 0%, #070203 100%);
+        transition: opacity 0.35s ease, visibility 0.35s ease;
+      }
+      #gate .sheet {
+        width: min(420px, 100%);
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      #gate .lead {
+        margin: 0 0 8px;
+        color: var(--muted);
+        line-height: 1.45;
+      }
+      #gate button {
+        appearance: none;
+        width: 100%;
+        min-height: 52px;
+        border-radius: 14px;
+        border: 1px solid rgba(237, 194, 97, 0.45);
+        background: #6e1018;
+        color: var(--cream);
+        font: inherit;
+        font-size: 1rem;
+        letter-spacing: 0.04em;
+        cursor: pointer;
+      }
+      #gate button.ghost {
+        background: transparent;
+        border-color: rgba(244, 238, 230, 0.2);
+        color: var(--gold);
+      }
+      #gate button:focus-visible {
+        outline: 2px solid var(--gold);
+        outline-offset: 3px;
+      }
+      #gate .hint,
+      #gate-error,
+      #wallet-note {
+        margin: 0;
+        color: var(--muted);
+        font-size: 0.86rem;
+        line-height: 1.45;
+      }
+      #gate-error {
+        color: #ffd0c8;
+        min-height: 1.2em;
+      }
+      #wallet-card {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        margin-top: 6px;
+        padding: 14px;
+        border-radius: 16px;
+        background: rgba(8, 2, 3, 0.72);
+        border: 1px solid rgba(237, 194, 97, 0.28);
+      }
+      #wallet-card[hidden] {
+        display: none;
+      }
+      #wallet-addr,
+      #wallet-bal {
+        margin: 0;
+      }
+      #wallet-bal {
+        color: var(--gold);
+        font-size: 1.25rem;
+      }
+      .brand {
+        letter-spacing: 0.34em;
+        font-size: clamp(1.6rem, 6vw, 2.6rem);
+        font-weight: 700;
+        margin: 0;
+      }
+      .sub {
+        margin: 0;
+        color: var(--gold);
+        letter-spacing: 0.18em;
+        font-size: 0.78rem;
+      }
+      #status {
+        color: var(--muted);
+        font-size: 0.95rem;
+        min-height: 1.4em;
+      }
+      #bar {
+        width: min(280px, 70vw);
+        height: 8px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.08);
+        overflow: hidden;
+      }
+      #bar > i {
+        display: block;
+        height: 100%;
+        width: 0%;
+        background: linear-gradient(90deg, var(--red), var(--gold));
+        transition: width 0.2s ease;
+      }
+      #error {
+        display: none;
+        max-width: 34rem;
+        margin-top: 8px;
+        padding: 12px 14px;
+        border-radius: 10px;
+        background: rgba(40, 8, 10, 0.85);
+        border: 1px solid rgba(255, 120, 100, 0.35);
+        color: #ffd0c8;
+        font-size: 0.88rem;
+        line-height: 1.45;
+        text-align: left;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #bar > i {
+          transition: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="carmine-canvas" tabindex="0"></canvas>
+    <section id="gate" aria-labelledby="gate-title">
+      <div class="sheet">
+        <h1 id="gate-title" class="brand">CARMINE</h1>
+        <p class="sub">HOLD'EM · HEADS-UP</p>
+        <p class="lead">Para jugar con dinero conectas Ready. La demo contra Noir usa fichas de prueba.</p>
+        <button id="ready-btn" type="button">Conectar Ready</button>
+        <p class="hint">El stack es todo el STRK de esa wallet.</p>
+        <div id="wallet-card" hidden>
+          <p id="wallet-addr"></p>
+          <p id="wallet-bal"></p>
+          <p id="wallet-note">La mesa convierte ese saldo en fichas. No se firma una transferencia: el contrato todavía no custodia el STRK.</p>
+          <button id="enter-btn" type="button">Entrar a la mesa</button>
+        </div>
+        <button id="demo-btn" class="ghost" type="button">Demo vs CPU</button>
+        <p class="hint">1000 fichas falsas contra Noir. No pide la wallet.</p>
+        <p id="gate-error" role="status"></p>
+      </div>
+    </section>
+    <div id="loader" class="hidden">
+      <h1 class="brand">CARMINE</h1>
+      <p class="sub">HOLD'EM · CONTRA NOIR</p>
+      <div id="bar"><i id="bar-fill"></i></div>
+      <div id="status">Comprobando WebGPU…</div>
+      <div id="error"></div>
+    </div>
+    <script type="module">
+      const loader = document.getElementById("loader");
+      const statusEl = document.getElementById("status");
+      const barFill = document.getElementById("bar-fill");
+      const errorBox = document.getElementById("error");
+      const canvas = document.getElementById("carmine-canvas");
+
+      window.__carmineProgress = (p, msg) => {
+        const pct = Math.max(0, Math.min(1, Number(p) || 0));
+        barFill.style.width = `${Math.round(pct * 100)}%`;
+        if (msg) statusEl.textContent = msg;
+        if (pct >= 0.999) {
+          setTimeout(() => loader.classList.add("hidden"), 180);
+          canvas.focus();
+        }
+      };
+
+      window.__carmineError = (msg) => {
+        loader.classList.remove("hidden");
+        errorBox.style.display = "block";
+        errorBox.innerHTML =
+          "<strong>WebGPU no arrancó</strong><br>" +
+          String(msg).replace(/</g, "&lt;") +
+          "<br><br>Hace falta Chrome o Edge 113+ con WebGPU.";
+        statusEl.textContent = "No se pudo abrir la mesa.";
+      };
+
+      async function requestBestAdapter() {
+        const attempts = [
+          { powerPreference: "high-performance" },
+          undefined,
+          { powerPreference: "low-power" },
+          { forceFallbackAdapter: true },
+        ];
+        for (const opts of attempts) {
+          try {
+            const adapter = await navigator.gpu.requestAdapter(opts);
+            if (adapter) return adapter;
+          } catch (_) {}
+        }
+        return null;
+      }
+
+      async function boot() {
+        if (!("gpu" in navigator)) {
+          window.__carmineError("navigator.gpu no está disponible.");
+          return;
+        }
+        const adapter = await requestBestAdapter();
+        if (!adapter) {
+          window.__carmineError("No hay un adaptador WebGPU compatible.");
+          return;
+        }
+        window.__carmineProgress(0.08, "Descargando la mesa…");
+        const mod = await import("./pkg/carmine.js");
+        await mod.default();
+      }
+
+      const gate = document.getElementById("gate");
+      const gateError = document.getElementById("gate-error");
+      const walletCard = document.getElementById("wallet-card");
+      const walletAddr = document.getElementById("wallet-addr");
+      const walletBal = document.getElementById("wallet-bal");
+      const STRK = "0x04718f5a0fc34cc1af16a1cdee98ffb20c31f5cd61d6ab07201858f4287c938d";
+      const BALANCE_OF = "0x2e4263afad30923c891518314c3c95dbe830a16874e8abc5777a9a20b54c76e";
+      let booting = false;
+      let pending = null;
+
+      function say(msg) {
+        gateError.textContent = msg || "";
+      }
+
+      function walletAt(key) {
+        try {
+          const wallet = window[key];
+          if (wallet && typeof wallet.request === "function") return wallet;
+        } catch (_) {}
+        return null;
+      }
+
+      function findReady() {
+        const named = ["starknet-ready", "starknet_ready", "starknet-argent", "starknet_argentX", "starknetReady"];
+        for (const key of named) {
+          const wallet = walletAt(key);
+          if (wallet) return wallet;
+        }
+        let names = [];
+        try {
+          names = Object.getOwnPropertyNames(window);
+        } catch (_) {
+          names = [];
+        }
+        for (const key of names) {
+          if (!key.toLowerCase().includes("starknet") && !key.toLowerCase().includes("ready")) continue;
+          const wallet = walletAt(key);
+          if (!wallet) continue;
+          let id = key;
+          try {
+            id = String(wallet.id || wallet.name || key);
+          } catch (_) {}
+          if (id.toLowerCase().includes("ready") || id.toLowerCase().includes("argent")) return wallet;
+        }
+        return walletAt("starknet");
+      }
+
+      function asAccounts(value) {
+        if (typeof value === "string") return value.startsWith("0x") ? [value] : [];
+        if (value && typeof value === "object" && !Array.isArray(value) && typeof value.address === "string") {
+          return value.address.startsWith("0x") ? [value.address] : [];
+        }
+        const list = Array.isArray(value) ? value : (value && (value.accounts || value.result)) || [];
+        return list
+          .map((item) => (item && item.address) || item)
+          .map((item) => String(item || ""))
+          .filter((item) => item.startsWith("0x"));
+      }
+
+      async function accountsOf(wallet) {
+        try {
+          const asked = await wallet.request({ type: "wallet_requestAccounts" });
+          const list = asAccounts(asked);
+          if (list.length) return list;
+        } catch (err) {
+          const code = err && (err.code || err.message);
+          if (code === 4001 || code === "USER_REJECTED" || String(code).toLowerCase().includes("reject")) {
+            throw new Error("Conexión cancelada.");
+          }
+        }
+        if (typeof wallet.enable === "function") {
+          const list = asAccounts(await wallet.enable());
+          if (list.length) return list;
+        }
+        if (wallet.selectedAddress) return [String(wallet.selectedAddress)];
+        throw new Error("Ready no devolvió una cuenta.");
+      }
+
+      const MAINNET = {
+        name: "Mainnet",
+        rpc: ["https://starknet-rpc.publicnode.com", "https://api.cartridge.gg/x/starknet/mainnet"],
+      };
+      const SEPOLIA = {
+        name: "Sepolia",
+        rpc: ["https://starknet-sepolia-rpc.publicnode.com", "https://api.cartridge.gg/x/starknet/sepolia"],
+      };
+
+      function chainText(id) {
+        if (id && typeof id === "object") return chainText(id.chainId || id.chain_id || id.result || "");
+        const text = String(id || "").trim();
+        const hex = text.toLowerCase().replace(/^0x/, "");
+        if (hex.length > 0 && hex.length < 40 && hex.length % 2 === 0 && /^[0-9a-f]+$/.test(hex)) {
+          let name = "";
+          for (let i = 0; i < hex.length; i += 2) {
+            const code = parseInt(hex.slice(i, i + 2), 16);
+            if (code < 32 || code > 126) return text;
+            name += String.fromCharCode(code);
+          }
+          return name;
+        }
+        return text;
+      }
+
+      function chainOf(id) {
+        const name = chainText(id).toUpperCase();
+        if (name.includes("SEPOLIA")) return SEPOLIA;
+        if (name.includes("MAIN")) return MAINNET;
+        return { name: "Starknet", rpc: MAINNET.rpc.concat(SEPOLIA.rpc) };
+      }
+
+      async function readStrk(rpcList, account) {
+        let last = "No pude leer el STRK.";
+        let zero = null;
+        for (const rpc of rpcList) {
+          try {
+            const res = await fetch(rpc, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({
+                jsonrpc: "2.0",
+                id: 1,
+                method: "starknet_call",
+                params: [
+                  { contract_address: STRK, entry_point_selector: BALANCE_OF, calldata: [account] },
+                  "latest",
+                ],
+              }),
+            });
+            const body = await res.json();
+            if (body.result && body.result.length) {
+              if (rawBalance(body.result) > 0n) return body.result;
+              if (!zero) zero = body.result;
+              continue;
+            }
+            last = body.error && body.error.message ? body.error.message : last;
+          } catch (err) {
+            last = err && err.message ? err.message : last;
+          }
+        }
+        if (zero) return zero;
+        throw new Error(last);
+      }
+
+      function rawBalance(parts) {
+        const low = BigInt(parts[0] || "0");
+        const high = BigInt(parts[1] || "0");
+        return (high << 128n) + low;
+      }
+
+      function formatStrk(raw) {
+        const scale = 10n ** 18n;
+        const whole = raw / scale;
+        const frac = raw % scale / 10n ** 14n;
+        if (frac === 0n) return whole.toString();
+        const digits = frac.toString().padStart(4, "0").replace(/0+$/, "");
+        return whole.toString() + "." + digits;
+      }
+
+      function toMicro(raw) {
+        const micro = raw / 10n ** 12n;
+        const max = BigInt(Number.MAX_SAFE_INTEGER);
+        return Number(micro > max ? max : micro);
+      }
+
+      function shortAddr(addr) {
+        if (addr.length < 12) return addr;
+        return addr.slice(0, 6) + "…" + addr.slice(-4);
+      }
+
+      function start(bank) {
+        if (booting) return;
+        booting = true;
+        window.__carmineBank = bank;
+        gate.classList.add("hidden");
+        loader.classList.remove("hidden");
+        boot().catch((err) => {
+          window.__carmineError(err && err.message ? err.message : String(err));
+        });
+      }
+
+      document.getElementById("demo-btn").addEventListener("click", () => {
+        say("");
+        start({ demo: true, buyMicro: 0, tag: "DEMO  ·  SALDO DE PRUEBA" });
+      });
+
+      const readyBtn = document.getElementById("ready-btn");
+      const enterBtn = document.getElementById("enter-btn");
+      readyBtn.addEventListener("click", async () => {
+        say("");
+        readyBtn.disabled = true;
+        try {
+          const wallet = findReady();
+          if (!wallet) {
+            say("No encuentro Ready en este navegador. Ábrelo aquí y vuelve a conectar.");
+            return;
+          }
+          const [account] = await accountsOf(wallet);
+          let chain = { name: "Starknet", rpc: MAINNET.rpc.concat(SEPOLIA.rpc) };
+          try {
+            const id = await wallet.request({ type: "wallet_requestChainId" });
+            chain = chainOf(id);
+          } catch (_) {}
+          const parts = await readStrk(chain.rpc, account);
+          const raw = rawBalance(parts);
+          walletAddr.textContent = shortAddr(account) + " · " + chain.name;
+          walletBal.textContent = formatStrk(raw) + " STRK";
+          walletCard.hidden = false;
+          const buyMicro = toMicro(raw);
+          const tag = "READY  ·  " + shortAddr(account) + "  ·  " + formatStrk(raw);
+          if (buyMicro < 1) {
+            pending = null;
+            enterBtn.disabled = true;
+            say("Esta cuenta no tiene bastante STRK en " + chain.name + ". Puedes entrar en la demo.");
+            return;
+          }
+          enterBtn.disabled = false;
+          pending = { demo: false, buyMicro, tag };
+          say("");
+        } catch (err) {
+          pending = null;
+          say(err && err.message ? err.message : "No se pudo conectar Ready.");
+        } finally {
+          readyBtn.disabled = false;
+        }
+      });
+
+      document.getElementById("enter-btn").addEventListener("click", () => {
+        if (!pending || pending.demo || !(pending.buyMicro >= 1)) {
+          say("Conecta Ready con STRK antes de entrar.");
+          return;
+        }
+        start(pending);
+      });
+    </script>
+  </body>
+</html>
