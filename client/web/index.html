@@ -6,8 +6,12 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
-    <meta name="theme-color" content="#140306" />
+    <meta name="theme-color" content="#07140c" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+    <link rel="icon" href="./icons/icon-192.png" />
     <meta
       name="description"
       content="Carmine — Texas Hold'em heads-up contra Noir. WebGPU y Rust."
@@ -16,11 +20,15 @@
     <style>
       :root {
         color-scheme: dark;
-        --bg: #140306;
-        --red: #c41622;
+        --bg: #07140c;
+        --red: #1f7a3a;
         --gold: #edc261;
         --cream: #f4eee6;
-        --muted: #c9a3a6;
+        --muted: #b7c7b4;
+        --safe-top: env(safe-area-inset-top, 0px);
+        --safe-right: env(safe-area-inset-right, 0px);
+        --safe-bottom: env(safe-area-inset-bottom, 0px);
+        --safe-left: env(safe-area-inset-left, 0px);
       }
       * {
         box-sizing: border-box;
@@ -30,12 +38,20 @@
         margin: 0;
         width: 100%;
         height: 100%;
+        height: 100dvh;
         overflow: hidden;
         background: var(--bg);
         color: var(--cream);
         font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
         touch-action: none;
         user-select: none;
+      }
+      #safe-probe {
+        position: fixed;
+        inset: 0;
+        padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+        visibility: hidden;
+        pointer-events: none;
       }
       #carmine-canvas {
         position: fixed;
@@ -57,11 +73,11 @@
         align-items: center;
         justify-content: center;
         gap: 14px;
-        padding: 24px;
+        padding: max(24px, var(--safe-top)) max(24px, var(--safe-right)) max(24px, var(--safe-bottom)) max(24px, var(--safe-left));
         text-align: center;
         background:
-          radial-gradient(ellipse at 50% 40%, rgba(196, 22, 34, 0.28), transparent 55%),
-          linear-gradient(180deg, #1a0508 0%, #070203 100%);
+          radial-gradient(ellipse at 50% 40%, rgba(31, 122, 58, 0.28), transparent 55%),
+          linear-gradient(180deg, #0d2416 0%, #040a06 100%);
         transition: opacity 0.35s ease, visibility 0.35s ease;
       }
       #loader.hidden,
@@ -79,10 +95,10 @@
         display: flex;
         align-items: center;
         justify-content: center;
-        padding: 24px 16px;
+        padding: max(24px, var(--safe-top)) max(16px, var(--safe-right)) max(24px, var(--safe-bottom)) max(16px, var(--safe-left));
         background:
-          radial-gradient(ellipse at 50% 30%, rgba(196, 22, 34, 0.32), transparent 52%),
-          linear-gradient(180deg, #1a0508 0%, #070203 100%);
+          radial-gradient(ellipse at 50% 30%, rgba(31, 122, 58, 0.3), transparent 52%),
+          linear-gradient(180deg, #0d2416 0%, #040a06 100%);
         transition: opacity 0.35s ease, visibility 0.35s ease;
       }
       #gate .sheet {
@@ -102,7 +118,7 @@
         min-height: 52px;
         border-radius: 14px;
         border: 1px solid rgba(237, 194, 97, 0.45);
-        background: #6e1018;
+        background: #146b34;
         color: var(--cream);
         font: inherit;
         font-size: 1rem;
@@ -117,6 +133,27 @@
       #gate button:focus-visible {
         outline: 2px solid var(--gold);
         outline-offset: 3px;
+      }
+      #gate button:active {
+        transform: scale(0.97);
+      }
+      @media (orientation: landscape) and (max-height: 540px) {
+        #gate {
+          align-items: stretch;
+        }
+        #gate .sheet {
+          width: min(760px, 100%);
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+          align-content: center;
+          column-gap: 16px;
+        }
+        #gate .brand,
+        #gate .sub,
+        #gate .lead,
+        #gate-error {
+          grid-column: 1 / -1;
+        }
       }
       #gate .hint,
       #gate-error,
@@ -138,7 +175,7 @@
         margin-top: 6px;
         padding: 14px;
         border-radius: 16px;
-        background: rgba(8, 2, 3, 0.72);
+        background: rgba(4, 14, 8, 0.78);
         border: 1px solid rgba(237, 194, 97, 0.28);
       }
       #wallet-card[hidden],
@@ -164,8 +201,9 @@
         font-size: 1.25rem;
       }
       .brand {
-        letter-spacing: 0.34em;
-        font-size: clamp(1.6rem, 6vw, 2.6rem);
+        letter-spacing: 0.28em;
+        font-size: clamp(1.5rem, 1rem + 4vw, 2.6rem);
+        text-wrap: balance;
         font-weight: 700;
         margin: 0;
       }
@@ -215,6 +253,7 @@
     </style>
   </head>
   <body>
+    <div id="safe-probe" aria-hidden="true"></div>
     <canvas id="carmine-canvas" tabindex="0"></canvas>
     <section id="gate" aria-labelledby="gate-title">
       <div class="sheet">
@@ -290,6 +329,23 @@
           } catch (_) {}
         }
         return null;
+      }
+
+      function publishInsets() {
+        const probe = document.getElementById("safe-probe");
+        const style = getComputedStyle(probe);
+        window.__carmineInsets = {
+          top: parseFloat(style.paddingTop) || 0,
+          right: parseFloat(style.paddingRight) || 0,
+          bottom: parseFloat(style.paddingBottom) || 0,
+          left: parseFloat(style.paddingLeft) || 0,
+        };
+      }
+      publishInsets();
+      window.addEventListener("resize", publishInsets);
+      window.addEventListener("orientationchange", publishInsets);
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.register("./sw.js").catch(() => {});
       }
 
       async function boot() {

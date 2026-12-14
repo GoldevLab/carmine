@@ -28,6 +28,14 @@ fn preview_deck() -> anyhow::Result<()> {
     engine.post = session::POST;
     let id = engine.add_character(&device, &queue, &deck::mesh()?)?;
     engine.set_character_palette(&queue, id, &deck::poses(&snap));
+    let mut cast = pollster::block_on(crate::players::load_cast())?;
+    let hero = engine.add_character(&device, &queue, cast.hero_avatar())?;
+    let noir = engine.add_character(&device, &queue, cast.noir_avatar())?;
+    let sit = cast.sit.as_ref();
+    let hero_pose = cast.hero.palette(0.0, 0.08, sit).to_vec();
+    let noir_pose = cast.noir.palette(0.4, 0.0, sit).to_vec();
+    engine.set_character_palette(&queue, hero, &hero_pose);
+    engine.set_character_palette(&queue, noir, &noir_pose);
     for (width, height, scale) in [(1280, 720, 1.), (768, 1664, 2.), (1024, 526, 1.)] {
         let target = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("deck preview"),
@@ -57,6 +65,7 @@ fn preview_deck() -> anyhow::Result<()> {
             [-1.; 2],
             0.,
             &Bank::demo(),
+            [0.0; 4],
         );
         engine.set_ui(&device, &queue, &mut ui);
         let frame = table_view(w, h, scale, 0., 0.);

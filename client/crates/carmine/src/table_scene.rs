@@ -4,31 +4,39 @@ pub(crate) mod deck;
 
 use std::f32::consts::{PI, TAU};
 
-use glam::{Mat4, Vec3, Vec4};
+use glam::{Mat4, Quat, Vec3, Vec4};
 #[cfg(feature = "extended-lighting")]
 use motor_core::FillLight;
 use motor_core::{
-    empty_mesh, mesh_instance, Emitter, Mesh, MeshBatch, Scene, SkyStyle, Sun, Vertex,
+    empty_mesh, mesh_instance, Emitter, Instance, Mesh, MeshBatch, Scene, SkyStyle, Sun, Vertex,
 };
 
 use crate::rules::Snapshot;
 
-const FELT: [f32; 4] = [0.018, 0.12, 0.05, 0.1];
-const FELT_DEEP: [f32; 4] = [0.01, 0.078, 0.034, 0.1];
-const FELT_RIM: [f32; 4] = [0.008, 0.055, 0.026, 0.12];
-const LEATHER: [f32; 4] = [0.12, 0.028, 0.024, 0.28];
-const LEATHER_TOP: [f32; 4] = [0.18, 0.042, 0.032, 0.32];
-const STITCH: [f32; 4] = [0.62, 0.42, 0.18, 0.42];
-const WOOD: [f32; 4] = [0.16, 0.06, 0.028, 0.32];
-const WOOD_DARK: [f32; 4] = [0.08, 0.028, 0.014, 0.28];
-const LINE: [f32; 4] = [0.78, 0.62, 0.28, 0.62];
+const FELT: [f32; 4] = [0.035, 0.30, 0.13, 0.08];
+const FELT_DEEP: [f32; 4] = [0.02, 0.22, 0.095, 0.08];
+const FELT_RIM: [f32; 4] = [0.012, 0.15, 0.065, 0.1];
+const LEATHER: [f32; 4] = [0.025, 0.022, 0.02, 0.42];
+const LEATHER_TOP: [f32; 4] = [0.045, 0.038, 0.032, 0.46];
+const STITCH: [f32; 4] = [0.72, 0.56, 0.26, 0.4];
+const WOOD: [f32; 4] = [0.22, 0.11, 0.045, 0.3];
+const WOOD_DARK: [f32; 4] = [0.09, 0.042, 0.018, 0.26];
+const LINE: [f32; 4] = [0.82, 0.68, 0.32, 0.58];
 const INK: [f32; 4] = [0.06, 0.055, 0.06, 0.97];
 const GOLD: [f32; 4] = [0.8, 0.62, 0.26, 0.74];
 const SHADOW: [f32; 4] = [0.02, 0.03, 0.02, 0.08];
 const IVORY: [f32; 4] = [0.9, 0.86, 0.74, 0.42];
-const WALL: [f32; 4] = [0.07, 0.018, 0.02, 0.18];
-const FLOOR: [f32; 4] = [0.035, 0.016, 0.014, 0.16];
-const CARPET: [f32; 4] = [0.055, 0.02, 0.018, 0.14];
+const WALL: [f32; 4] = [0.07, 0.038, 0.024, 0.22];
+const FLOOR: [f32; 4] = [0.08, 0.042, 0.022, 0.28];
+const FLOOR_DARK: [f32; 4] = [0.045, 0.024, 0.014, 0.3];
+const CARPET: [f32; 4] = [0.12, 0.035, 0.03, 0.16];
+const CEILING: [f32; 4] = [0.03, 0.02, 0.016, 0.18];
+const BOTTLE: [[f32; 4]; 4] = [
+    [0.08, 0.22, 0.1, 0.2],
+    [0.42, 0.22, 0.06, 0.22],
+    [0.55, 0.48, 0.16, 0.18],
+    [0.18, 0.08, 0.06, 0.24],
+];
 
 const FELT_Y: f32 = 0.812;
 const PRINT_Y: f32 = 0.84;
@@ -40,6 +48,7 @@ pub fn build_scene(snap: &Snapshot) -> Scene {
     };
     push_room(&mut mesh);
     push_table(&mut mesh);
+    push_bottles(&mut mesh);
     push_bank(&mut mesh, 1.58, 0.92, snap.stacks[0], 0.0);
     push_bank(&mut mesh, -1.68, -0.78, snap.stacks[1], PI);
     if snap.bets[0] > 0 {
@@ -63,41 +72,45 @@ pub fn build_scene(snap: &Snapshot) -> Scene {
         cube: empty_mesh(),
         ground: empty_mesh(),
         instances: Vec::new(),
-        batches: vec![MeshBatch {
-            instances: vec![mesh_instance(&mesh, Mat4::IDENTITY, Vec4::ONE)],
-            mesh,
-        }],
+        batches: {
+            let mut batches = vec![MeshBatch {
+                instances: vec![mesh_instance(&mesh, Mat4::IDENTITY, Vec4::ONE)],
+                mesh,
+            }];
+            batches.extend(prop_batches());
+            batches
+        },
         sun: Sun {
-            direction: Vec3::new(-0.18, 0.94, 0.28).normalize(),
-            color: Vec3::new(1.0, 0.93, 0.82),
-            intensity: 1.7,
+            direction: Vec3::new(-0.22, 0.92, 0.3).normalize(),
+            color: Vec3::new(1.0, 0.95, 0.84),
+            intensity: 1.85,
         },
         sky: SkyStyle {
-            horizon: Vec3::new(0.08, 0.025, 0.028),
-            zenith: Vec3::new(0.018, 0.008, 0.01),
-            abyss: Vec3::new(0.01, 0.004, 0.006),
-            sun_glow: 0.18,
+            horizon: Vec3::new(0.16, 0.07, 0.035),
+            zenith: Vec3::new(0.035, 0.02, 0.014),
+            abyss: Vec3::new(0.012, 0.008, 0.006),
+            sun_glow: 0.12,
             floor_fog: true,
-            fog_start: 11.0,
+            fog_start: 12.0,
         },
         emitters: vec![Emitter::motes(
-            Vec3::new(0.0, 1.35, 0.05),
-            2.4,
-            Vec3::new(0.72, 0.48, 0.28),
-            22,
+            Vec3::new(0.0, 1.45, 0.05),
+            2.6,
+            Vec3::new(0.78, 0.62, 0.32),
+            18,
         )],
-        shadow_bounds: Some(Vec4::new(0.0, 0.9, 0.0, 5.2)),
+        shadow_bounds: Some(Vec4::new(0.0, 1.1, -0.4, 7.6)),
         #[cfg(feature = "extended-lighting")]
         fill_lights: [
             FillLight {
-                position: Vec3::new(0.0, 2.55, 0.15),
-                color: Vec3::new(1.0, 0.86, 0.62),
-                intensity: 1.7,
+                position: Vec3::new(0.0, 2.7, 0.1),
+                color: Vec3::new(1.0, 0.9, 0.68),
+                intensity: 2.0,
             },
             FillLight {
-                position: Vec3::new(0.0, 1.6, 1.8),
-                color: Vec3::new(0.85, 0.22, 0.18),
-                intensity: 1.1,
+                position: Vec3::new(0.0, 1.7, -1.6),
+                color: Vec3::new(0.95, 0.55, 0.28),
+                intensity: 1.15,
             },
         ],
     }
@@ -105,10 +118,173 @@ pub fn build_scene(snap: &Snapshot) -> Scene {
 
 fn push_room(mesh: &mut Mesh) {
     flat(mesh, 0.0, 0.0, 0.0, 12.0, 12.0, FLOOR);
-    push_disc(mesh, 0.0, 0.012, 0.08, 5.4, 3.8, CARPET, 64);
-    wall(mesh, 0.0, 1.7, -4.6, 8.5, 1.7, WALL);
-    wall(mesh, -6.2, 1.7, 0.0, 1.7, 8.0, [0.05, 0.014, 0.016, 0.16]);
-    wall(mesh, 6.2, 1.7, 0.0, 1.7, 8.0, [0.05, 0.014, 0.016, 0.16]);
+    for i in -8..8 {
+        let z = i as f32 * 0.72;
+        flat(mesh, 0.0, 0.004, z, 11.5, 0.03, FLOOR_DARK);
+    }
+    push_disc(mesh, 0.0, 0.014, 0.08, 5.2, 3.7, CARPET, 64);
+    wall(mesh, 0.0, 2.15, -5.15, 8.8, 2.15, WALL);
+    wall(mesh, -6.4, 2.15, 0.0, 2.15, 8.4, [0.055, 0.03, 0.02, 0.2]);
+    wall(mesh, 6.4, 2.15, 0.0, 2.15, 8.4, [0.055, 0.03, 0.02, 0.2]);
+    flat(mesh, 0.0, 4.35, 0.0, 12.0, 12.0, CEILING);
+    // A warm band behind the bar, so the back wall reads as a lit shelf line.
+    wall(mesh, 0.0, 2.55, -5.08, 7.4, 0.08, [0.42, 0.24, 0.08, 1.2]);
+}
+
+fn push_bottles(mesh: &mut Mesh) {
+    let props = crate::props::bar_props();
+    let counter_h = 1.12;
+    let shelf_y = 2.05;
+    for row in 0..2 {
+        let y = if row == 0 { counter_h } else { shelf_y };
+        let z = if row == 0 { -4.05 } else { -4.72 };
+        for i in 0..14 {
+            let x = -3.6 + i as f32 * 0.55;
+            let color = BOTTLE[(i + row) % BOTTLE.len()];
+            let h = 0.22 + (i % 3) as f32 * 0.05;
+            push_bottle(mesh, x, y, z, h, color);
+        }
+    }
+    let _ = props;
+}
+
+fn push_bottle(mesh: &mut Mesh, x: f32, y: f32, z: f32, h: f32, color: [f32; 4]) {
+    push_ring(mesh, y, y + h * 0.72, 0.045, 0.045, 0.045, 0.045, color, x, z);
+    push_disc(mesh, x, y + h * 0.72, z, 0.045, 0.045, color, 10);
+    push_ring(
+        mesh,
+        y + h * 0.72,
+        y + h,
+        0.016,
+        0.016,
+        0.016,
+        0.016,
+        [0.75, 0.7, 0.55, 0.3],
+        x,
+        z,
+    );
+}
+
+fn prop_batches() -> Vec<MeshBatch> {
+    let props = crate::props::bar_props();
+    let mut batches = Vec::new();
+    let chair_scale = 0.70 / props.chair.seat_y.max(0.08);
+    let chair_lift = 0.0;
+    let seats = [
+        (0.0, crate::players::SEAT_Z + 0.06, 0.0),
+        (0.0, -crate::players::SEAT_Z + 0.04, PI),
+        (4.15, 1.05, -1.2),
+        (4.15, -1.05, -1.9),
+        (-4.15, 1.05, 1.2),
+        (-4.15, -1.05, 1.9),
+    ];
+    let mut chairs = Vec::new();
+    for (x, z, yaw) in seats {
+        let turn = if props.chair.back_z < 0.0 { yaw + PI } else { yaw };
+        let model = Mat4::from_scale_rotation_translation(
+            Vec3::splat(chair_scale),
+            Quat::from_rotation_y(turn),
+            Vec3::new(x, chair_lift, z),
+        );
+        chairs.push(mesh_instance(&props.chair.mesh, model, Vec4::ONE));
+    }
+    if !chairs.is_empty() && !props.chair.mesh.vertices.is_empty() {
+        batches.push(MeshBatch {
+            mesh: props.chair.mesh.clone(),
+            instances: chairs,
+        });
+    }
+
+    let counter_scale = 1.12 / props.counter.height;
+    let mut counters = Vec::new();
+    let span = 0.43 * counter_scale;
+    for i in -3..=3 {
+        let model = Mat4::from_scale_rotation_translation(
+            Vec3::splat(counter_scale),
+            Quat::from_rotation_y(PI),
+            Vec3::new(i as f32 * span, 0.0, -4.15),
+        );
+        counters.push(mesh_instance(&props.counter.mesh, model, Vec4::ONE));
+    }
+    push_batch(&mut batches, &props.counter.mesh, counters);
+
+    let cabinet_scale = 1.05 / props.cabinet.height;
+    let mut cabinets = Vec::new();
+    for i in -3..=3 {
+        let model = Mat4::from_scale_rotation_translation(
+            Vec3::splat(cabinet_scale),
+            Quat::from_rotation_y(PI),
+            Vec3::new(i as f32 * 0.43 * cabinet_scale, 0.0, -4.62),
+        );
+        cabinets.push(mesh_instance(&props.cabinet.mesh, model, Vec4::ONE));
+    }
+    push_batch(&mut batches, &props.cabinet.mesh, cabinets);
+
+    let shelf_scale = 0.72 / props.shelf.height;
+    let mut shelves = Vec::new();
+    for i in -4..=4 {
+        let model = Mat4::from_scale_rotation_translation(
+            Vec3::splat(shelf_scale),
+            Quat::from_rotation_y(PI),
+            Vec3::new(i as f32 * 0.9, 1.85, -4.85),
+        );
+        shelves.push(mesh_instance(&props.shelf.mesh, model, Vec4::ONE));
+    }
+    push_batch(&mut batches, &props.shelf.mesh, shelves);
+
+    let stool_scale = 0.78 / props.stool.height;
+    let mut stools = Vec::new();
+    for x in [-2.4, -1.2, 0.0, 1.2, 2.4] {
+        let model = Mat4::from_scale_rotation_translation(
+            Vec3::splat(stool_scale),
+            Quat::IDENTITY,
+            Vec3::new(x, 0.0, -3.72),
+        );
+        stools.push(mesh_instance(&props.stool.mesh, model, Vec4::ONE));
+    }
+    push_batch(&mut batches, &props.stool.mesh, stools);
+
+    let lamp_scale = 1.65 / props.floor_lamp.height;
+    let mut lamps = Vec::new();
+    for x in [-4.6, 4.6] {
+        let model = Mat4::from_scale_rotation_translation(
+            Vec3::splat(lamp_scale),
+            Quat::IDENTITY,
+            Vec3::new(x, 0.0, -2.4),
+        );
+        lamps.push(mesh_instance(&props.floor_lamp.mesh, model, Vec4::ONE));
+    }
+    push_batch(&mut batches, &props.floor_lamp.mesh, lamps);
+
+    let wall_span = props
+        .wall_lamp
+        .mesh
+        .vertices
+        .iter()
+        .map(|vertex| vertex.position[0].abs().max(vertex.position[1].abs()).max(vertex.position[2].abs()))
+        .fold(0.05_f32, f32::max);
+    let wall_scale = 0.28 / wall_span;
+    let mut sconces = Vec::new();
+    for x in [-3.2, 0.0, 3.2] {
+        let model = Mat4::from_scale_rotation_translation(
+            Vec3::splat(wall_scale),
+            Quat::from_rotation_y(PI),
+            Vec3::new(x, 2.35, -5.02),
+        );
+        sconces.push(mesh_instance(&props.wall_lamp.mesh, model, Vec4::ONE));
+    }
+    push_batch(&mut batches, &props.wall_lamp.mesh, sconces);
+    batches
+}
+
+fn push_batch(batches: &mut Vec<MeshBatch>, mesh: &Mesh, instances: Vec<Instance>) {
+    if mesh.vertices.is_empty() || instances.is_empty() {
+        return;
+    }
+    batches.push(MeshBatch {
+        mesh: mesh.clone(),
+        instances,
+    });
 }
 
 fn push_table(mesh: &mut Mesh) {
@@ -143,7 +319,7 @@ fn push_table(mesh: &mut Mesh) {
     push_disc(mesh, 0.0, FELT_Y + 0.002, 0.0, 2.52, 1.44, FELT_DEEP, 96);
     push_disc(mesh, 0.0, FELT_Y + 0.004, 0.0, 2.28, 1.28, FELT, 96);
     // Soft pool of lamp light on the cloth. Still geometry: a paler inner oval.
-    push_disc(mesh, 0.0, FELT_Y + 0.005, 0.04, 1.55, 0.82, [0.024, 0.145, 0.06, 0.12], 64);
+    push_disc(mesh, 0.0, FELT_Y + 0.005, 0.04, 1.55, 0.82, [0.05, 0.36, 0.16, 0.1], 64);
     push_annulus(mesh, FELT_Y + 0.007, 2.18, 1.18, 2.24, 1.22, LINE, 96, 0.0, 0.0);
     push_annulus(mesh, FELT_Y + 0.007, 2.26, 1.24, 2.29, 1.265, [0.55, 0.42, 0.16, 0.4], 96, 0.0, 0.0);
 }

@@ -19,6 +19,9 @@ const HZ: f32 = HX * 1.4;
 const RADIUS: f32 = 0.032;
 const THICKNESS: f32 = 0.009;
 const PILE_HEIGHT: f32 = 0.105;
+/// Ten percent under the previous table scales, 0.84 and 1.0.
+const HOLE_SCALE: f32 = 0.756;
+const BOARD_SCALE: f32 = 0.9;
 
 fn hidden() -> Mat4 {
     Mat4::from_translation(Vec3::NEG_Y * 100.)
@@ -152,15 +155,15 @@ pub(crate) fn poses(snap: &Snapshot) -> [Mat4; PARTS] {
     for (i, side) in [-1., 1.].into_iter().enumerate() {
         // Hole cards are a little smaller so they sit between the board and the
         // gold line. Full size at the old seat crossed the rail.
-        cards[snap.hero[i].id() as usize] = pose(side * 0.34, 0.72, side * 0.09, lift, 0.84);
+        cards[snap.hero[i].id() as usize] = pose(side * 0.31, 0.72, side * 0.09, lift, HOLE_SCALE);
         let opponent = snap.opp.map_or(BACK + i, |hand| hand[i].id() as usize);
-        cards[opponent] = pose(side * 0.30, -0.80, -side * 0.055, 0., 0.84);
+        cards[opponent] = pose(side * 0.27, -0.80, -side * 0.055, 0., HOLE_SCALE);
     }
     for (i, card) in snap.board.iter().enumerate() {
-        let x = (i as f32 - (snap.board.len() - 1) as f32 * 0.5) * 0.6;
-        cards[card.id() as usize] = pose(x, -0.06, 0., 0., 1.);
+        let x = (i as f32 - (snap.board.len() - 1) as f32 * 0.5) * 0.54;
+        cards[card.id() as usize] = pose(x, -0.06, 0., 0., BOARD_SCALE);
     }
-    cards[SHOE] = pose(1.9, -0.09, 0.18, PILE_HEIGHT, 1.);
+    cards[SHOE] = pose(1.9, -0.09, 0.18, PILE_HEIGHT, BOARD_SCALE);
     cards
 }
 
@@ -260,7 +263,7 @@ mod tests {
     fn hole_cards_stay_inside_the_gold_line() {
         let snap = Table::new().snapshot();
         let cards = poses(&snap);
-        let reach = 0.84 * (HX * 0.09_f32.sin().abs() + HZ * 0.09_f32.cos());
+        let reach = HOLE_SCALE * (HX * 0.09_f32.sin().abs() + HZ * 0.09_f32.cos());
         for card in snap.hero {
             let z = cards[card.id() as usize].w_axis.z;
             assert!(z.abs() + reach < 1.18, "hero card at z={z}");

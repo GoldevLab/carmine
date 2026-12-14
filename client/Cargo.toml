@@ -19,6 +19,7 @@ env_logger = "0.11"
 # Same render stack as Astral Clash and Shellbound.
 motor-core = { path = "../../motor/crates/motor-core" }
 motor-gpu = { path = "../../motor/crates/motor-gpu" }
+motor-assets = { path = "../../motor/crates/motor-assets" }
 
 [profile.release]
 lto = "thin"

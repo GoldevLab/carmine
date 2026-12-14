@@ -2,6 +2,8 @@
 //!
 //! Buttons send an action. They do not set cards, the pot, or the winner.
 
+mod players;
+mod props;
 mod rules;
 mod session;
 mod table_scene;
@@ -320,6 +322,7 @@ impl App {
             session.set_stage(&build_scene(&snap), &snap);
             self.stage_dirty = false;
         }
+        session.pose_players(self.time, &snap);
 
         let (width, height, scale) = present_size(session.window());
         let inner = session.window().inner_size();
@@ -342,6 +345,7 @@ impl App {
             cursor,
             self.time,
             &self.bank,
+            safe_insets(scale),
         );
         session.set_ui(&mut self.ui);
 
@@ -355,24 +359,57 @@ impl App {
 
 fn table_view(w: f32, h: f32, scale: f32, time: f32, dt: f32) -> FrameView {
     let aspect = (w / h.max(1.0)).clamp(0.42, 2.6);
-    // A steeper view preserves the proportions of the printed indices on
-    // narrow screens. Leave room on the felt for five cards and the pile.
-    let narrow = (1.35 - aspect).clamp(0., 1.);
-    let eye = Vec3::new(0., 4.75 + 2.2 * narrow, 2.27 - 1.05 * narrow);
-    let target = Vec3::new(0., 0.74, 0.04);
-    let half_height: f32 = if h / scale.max(1.) < 560. {
-        2.25
+    let portrait = aspect < 1.0;
+    let short = h / scale.max(1.0) < 560.0;
+    // Portrait looks down the table so both seated players stay in frame.
+    // Landscape sits lower and farther back, the way a casino camera reads.
+    let eye = if portrait {
+        Vec3::new(0.0, 4.35, 6.85)
+    } else if short {
+        Vec3::new(0.0, 2.95, 6.7)
     } else {
-        2.0
+        Vec3::new(0.0, 3.05, 7.0)
     };
-    let fov = 2. * (half_height.max(2.28 / aspect) / eye.distance(target)).atan();
+    let target = if portrait {
+        Vec3::new(0.0, 0.92, -0.35)
+    } else {
+        Vec3::new(0.0, 1.0, -0.2)
+    };
+    let half_height: f32 = if portrait {
+        2.95
+    } else if short {
+        2.45
+    } else {
+        2.35
+    };
+    let fov = 2. * (half_height.max(2.35 / aspect) / eye.distance(target)).atan();
     FrameView {
         view: Mat4::look_at_rh(eye, target, Vec3::Y),
-        proj: perspective_webgpu(fov, aspect, 0.08, 40.0),
+        proj: perspective_webgpu(fov, aspect, 0.08, 48.0),
         eye,
         time,
         dt,
     }
+}
+
+fn safe_insets(scale: f32) -> [f32; 4] {
+    let _ = scale;
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(win) = web_sys::window() {
+            let key = wasm_bindgen::JsValue::from_str("__carmineInsets");
+            if let Ok(val) = js_sys::Reflect::get(&win, &key) {
+                let read = |name: &str| {
+                    js_sys::Reflect::get(&val, &wasm_bindgen::JsValue::from_str(name))
+                        .ok()
+                        .and_then(|item| item.as_f64())
+                        .unwrap_or(0.0) as f32
+                };
+                return [read("top"), read("right"), read("bottom"), read("left")];
+            }
+        }
+    }
+    [0.0; 4]
 }
 
 fn present_size(window: &Window) -> (u32, u32, f32) {
@@ -566,7 +603,7 @@ pub fn wasm_main() {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn report_web_progress(progress: f32, message: &str) {
+pub(crate) fn report_web_progress(progress: f32, message: &str) {
     if let Some(win) = web_sys::window() {
         let key = wasm_bindgen::JsValue::from_str("__carmineProgress");
         if let Ok(val) = js_sys::Reflect::get(&win, &key) {
@@ -604,11 +641,14 @@ fn draw_ui(
     cursor: [f32; 2],
     time: f32,
     bank: &Bank,
+    insets: [f32; 4],
 ) {
     let s = scale.clamp(1.0, 2.0);
     let lw = w / s;
     let lh = h / s;
     let m = 16.0;
+    let top = insets[0].max(0.0);
+    let bottom = insets[2].max(0.0);
     let narrow = lw < 760.0;
     let pulse = 0.55 + (time * 2.2).sin() * 0.15;
     let edge = [EDGE[0], EDGE[1], EDGE[2], 0.55 + pulse * 0.2];
@@ -656,15 +696,15 @@ fn draw_ui(
 
     if narrow {
         let panel_h = if lw < 460.0 { 86.0 } else { 108.0 };
-        ui.rounded_rect(m * s, 10.0 * s, (lw - m * 2.0) * s, panel_h * s, 14.0 * s, panel, 1.1 * s, edge);
-        ui.text_shadow(m * s + 14.0 * s, 16.0 * s, 18.0 * s, CREAM, [0.4, 0.02, 0.04, 0.8], Align::Left, "CARMINE");
-        ui.text((lw - m) * s - 8.0 * s, 18.0 * s, 12.0 * s, GOLD, Align::Right, &format!("BOTÓN {dealer}"));
-        ui.text(m * s + 14.0 * s, 40.0 * s, 13.0 * s, GOLD, Align::Left, &head);
-        ui.text(m * s + 14.0 * s, 60.0 * s, 13.0 * s, CREAM, Align::Left, &hero_line);
+        ui.rounded_rect(m * s, (10.0 + top) * s, (lw - m * 2.0) * s, panel_h * s, 14.0 * s, panel, 1.1 * s, edge);
+        ui.text_shadow(m * s + 14.0 * s, (16.0 + top) * s, 18.0 * s, CREAM, [0.4, 0.02, 0.04, 0.8], Align::Left, "CARMINE");
+        ui.text((lw - m) * s - 8.0 * s, (18.0 + top) * s, 12.0 * s, GOLD, Align::Right, &format!("BOTÓN {dealer}"));
+        ui.text(m * s + 14.0 * s, (40.0 + top) * s, 13.0 * s, GOLD, Align::Left, &head);
+        ui.text(m * s + 14.0 * s, (60.0 + top) * s, 13.0 * s, CREAM, Align::Left, &hero_line);
         if lw >= 460.0 {
-            ui.text(m * s + 14.0 * s, 82.0 * s, 14.0 * s, CREAM, Align::Left, &board);
+            ui.text(m * s + 14.0 * s, (82.0 + top) * s, 14.0 * s, CREAM, Align::Left, &board);
         }
-        ui.text(m * s, (16.0 + panel_h) * s, 13.0 * s, DIM, Align::Left, &noir_line);
+        ui.text(m * s, (16.0 + panel_h + top) * s, 13.0 * s, DIM, Align::Left, &noir_line);
         let banner = if snap.dealing {
             format!("REPARTIENDO · {note}")
         } else if !snap.done && snap.turn != 0 {
@@ -672,23 +712,23 @@ fn draw_ui(
         } else {
             note.to_owned()
         };
-        ui.text_shadow(lw * 0.5 * s, (38.0 + panel_h) * s, 14.0 * s, GOLD, [0.2, 0.0, 0.02, 0.7], Align::Center, &banner);
+        ui.text_shadow(lw * 0.5 * s, (38.0 + panel_h + top) * s, 14.0 * s, GOLD, [0.2, 0.0, 0.02, 0.7], Align::Center, &banner);
     } else {
         let left_w = (lw * 0.28).clamp(240.0, 340.0);
         let avail = (lw - m - left_w - 32.0).max(220.0);
         let mid_w = avail.min(520.0);
         let mid_x = m + left_w + 16.0 + (avail - mid_w) * 0.5;
-        ui.rounded_rect(m * s, 18.0 * s, left_w * s, 92.0 * s, 16.0 * s, panel, 1.2 * s, edge);
-        ui.text_shadow((m + 16.0) * s, 28.0 * s, 26.0 * s, CREAM, [0.4, 0.02, 0.04, 0.8], Align::Left, "CARMINE");
-        ui.text((m + 16.0) * s, 62.0 * s, 13.0 * s, GOLD, Align::Left, &bank.tag);
-        ui.text((m + 16.0) * s, 82.0 * s, 11.0 * s, DIM, Align::Left, &bank.fine);
+        ui.rounded_rect(m * s, (18.0 + top) * s, left_w * s, 92.0 * s, 16.0 * s, panel, 1.2 * s, edge);
+        ui.text_shadow((m + 16.0) * s, (28.0 + top) * s, 26.0 * s, CREAM, [0.4, 0.02, 0.04, 0.8], Align::Left, "CARMINE");
+        ui.text((m + 16.0) * s, (62.0 + top) * s, 13.0 * s, GOLD, Align::Left, &bank.tag);
+        ui.text((m + 16.0) * s, (82.0 + top) * s, 11.0 * s, DIM, Align::Left, &bank.fine);
 
-        ui.rounded_rect(mid_x * s, 18.0 * s, mid_w * s, 78.0 * s, 16.0 * s, [0.04, 0.015, 0.02, 0.7], s, [0.45, 0.08, 0.1, 0.8]);
-        ui.text((mid_x + mid_w * 0.5) * s, 30.0 * s, 15.0 * s, GOLD, Align::Center, &head);
-        ui.text((mid_x + mid_w * 0.5) * s, 54.0 * s, 18.0 * s, CREAM, Align::Center, &board);
-        ui.text(m * s, 122.0 * s, 15.0 * s, DIM, Align::Left, &noir_line);
-        ui.text((lw - m) * s, 122.0 * s, 14.0 * s, GOLD, Align::Right, &format!("BOTÓN {dealer}"));
-        ui.text_shadow((mid_x + mid_w * 0.5) * s, 148.0 * s, 16.0 * s, GOLD, [0.2, 0.0, 0.02, 0.7], Align::Center, &note);
+        ui.rounded_rect(mid_x * s, (18.0 + top) * s, mid_w * s, 78.0 * s, 16.0 * s, [0.03, 0.06, 0.035, 0.72], s, [0.72, 0.58, 0.28, 0.8]);
+        ui.text((mid_x + mid_w * 0.5) * s, (30.0 + top) * s, 15.0 * s, GOLD, Align::Center, &head);
+        ui.text((mid_x + mid_w * 0.5) * s, (54.0 + top) * s, 18.0 * s, CREAM, Align::Center, &board);
+        ui.text(m * s, (122.0 + top) * s, 15.0 * s, DIM, Align::Left, &noir_line);
+        ui.text((lw - m) * s, (122.0 + top) * s, 14.0 * s, GOLD, Align::Right, &format!("BOTÓN {dealer}"));
+        ui.text_shadow((mid_x + mid_w * 0.5) * s, (148.0 + top) * s, 16.0 * s, GOLD, [0.2, 0.0, 0.02, 0.7], Align::Center, &note);
     }
 
     let call = if snap.call_chips == 0 {
@@ -750,7 +790,7 @@ fn draw_ui(
     } else {
         58.0
     };
-    let y0 = lh - if narrow { 18.0 } else { 14.0 } - rows * bh - (rows - 1.0) * gap;
+    let y0 = lh - bottom - if narrow { 18.0 } else { 14.0 } - rows * bh - (rows - 1.0) * gap;
     let n = labels.len();
     if !narrow {
         ui.text_shadow(m * s, (y0 - 26.0) * s, 15.0 * s, CREAM, [0.0, 0.0, 0.0, 0.65], Align::Left, &hero_line);

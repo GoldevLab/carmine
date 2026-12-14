@@ -6,7 +6,7 @@ use motor_gpu::{request_device, wgpu, Engine, PostSettings, Swapchain, UiList};
 use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
 
-use crate::{rules::Snapshot, table_scene::deck};
+use crate::{players::Cast, rules::Snapshot, table_scene::deck};
 
 // MSAA is already on. A short edge soften cleans the card silhouettes
 // without washing the printed indices.
@@ -14,9 +14,9 @@ pub(super) const POST: PostSettings = PostSettings {
     exposure: 0.7,
     bloom: 0.012,
     #[cfg(feature = "extended-lighting")]
-    grade: [1.04, 0.96, 0.9],
+    grade: [0.98, 1.03, 0.96],
     #[cfg(feature = "extended-lighting")]
-    grade_mix: 0.35,
+    grade_mix: 0.28,
     #[cfg(feature = "extended-lighting")]
     fxaa: 0.7,
 };
@@ -29,6 +29,9 @@ pub struct Session {
     swapchain: Swapchain,
     engine: Engine,
     deck_id: usize,
+    hero_id: usize,
+    noir_id: usize,
+    cast: Cast,
     max_dim: u32,
     drawn: [u32; 2],
 }
@@ -52,6 +55,11 @@ impl Session {
         let mut engine = Engine::new(&device, w, h, swapchain.view_format(), scene).await?;
         engine.post = POST;
         let deck_id = engine.add_character(&device, &queue, &deck::mesh()?)?;
+        #[cfg(target_arch = "wasm32")]
+        crate::report_web_progress(0.45, "Sentando a los jugadores…");
+        let cast = crate::players::load_cast().await?;
+        let hero_id = engine.add_character(&device, &queue, &cast.hero_avatar())?;
+        let noir_id = engine.add_character(&device, &queue, &cast.noir_avatar())?;
         Ok(Self {
             window,
             instance,
@@ -60,6 +68,9 @@ impl Session {
             swapchain,
             engine,
             deck_id,
+            hero_id,
+            noir_id,
+            cast,
             max_dim,
             drawn: [w, h],
         })
@@ -88,6 +99,18 @@ impl Session {
             .set_stage(&self.device, &self.queue, scene);
         self.engine
             .set_character_palette(&self.queue, self.deck_id, &deck::poses(snap));
+    }
+
+    pub fn pose_players(&mut self, time: f32, snap: &Snapshot) {
+        let hero_lean = if snap.turn == 0 && !snap.done { 0.08 } else { 0.0 };
+        let noir_lean = if snap.turn == 1 && !snap.done { 0.1 } else { 0.0 };
+        let sit = self.cast.sit.as_ref();
+        let hero = self.cast.hero.palette(time, hero_lean, sit).to_vec();
+        let noir = self.cast.noir.palette(time + 0.7, noir_lean, sit).to_vec();
+        self.engine
+            .set_character_palette(&self.queue, self.hero_id, &hero);
+        self.engine
+            .set_character_palette(&self.queue, self.noir_id, &noir);
     }
 
     pub fn set_ui(&mut self, list: &mut UiList) {
