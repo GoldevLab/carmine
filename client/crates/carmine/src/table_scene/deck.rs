@@ -12,16 +12,17 @@ use super::{round_outline, FELT_Y};
 use crate::rules::Snapshot;
 
 const BACK: usize = 52;
-const SHOE: usize = BACK + 2;
+const BACKS: usize = crate::rules::MAX_SEATS * 2;
+const SHOE: usize = BACK + BACKS;
 const PARTS: usize = SHOE + 1;
 const HX: f32 = 0.28;
 const HZ: f32 = HX * 1.4;
 const RADIUS: f32 = 0.032;
 const THICKNESS: f32 = 0.009;
 const PILE_HEIGHT: f32 = 0.105;
-/// Ten percent under the previous table scales, 0.84 and 1.0.
-const HOLE_SCALE: f32 = 0.756;
-const BOARD_SCALE: f32 = 0.9;
+/// Larger than the close camera, so the wider nine-seat shot keeps the faces readable.
+const HOLE_SCALE: f32 = 0.94;
+const BOARD_SCALE: f32 = 1.08;
 
 fn hidden() -> Mat4 {
     Mat4::from_translation(Vec3::NEG_Y * 100.)
@@ -134,7 +135,18 @@ pub(crate) fn mesh() -> Result<Avatar> {
         bounds_max: Vec3::new(HX, 0., HZ),
         springs: Vec::new(),
         collider_groups: Vec::new(),
+        blink: Vec::new(),
+        mouth: Vec::new(),
     })
+}
+
+fn hole_at(seat: usize, i: usize) -> (f32, f32, f32) {
+    let angle = seat as f32 * std::f32::consts::TAU / crate::rules::MAX_SEATS as f32;
+    let side = if i == 0 { -1.0 } else { 1.0 };
+    let reach = if seat == 0 { 0.46 } else { 0.74 };
+    let x = angle.sin() * 1.58 + angle.cos() * side * 0.15;
+    let z = angle.cos() * reach - angle.sin() * side * 0.15;
+    (x, z, angle)
 }
 
 fn pose(x: f32, z: f32, yaw: f32, lift: f32, scale: f32) -> Mat4 {
@@ -152,16 +164,24 @@ pub(crate) fn poses(snap: &Snapshot) -> [Mat4; PARTS] {
     } else {
         0.
     };
-    for (i, side) in [-1., 1.].into_iter().enumerate() {
-        // Hole cards are a little smaller so they sit between the board and the
-        // gold line. Full size at the old seat crossed the rail.
-        cards[snap.hero[i].id() as usize] = pose(side * 0.31, 0.72, side * 0.09, lift, HOLE_SCALE);
-        let opponent = snap.opp.map_or(BACK + i, |hand| hand[i].id() as usize);
-        cards[opponent] = pose(side * 0.27, -0.80, -side * 0.055, 0., HOLE_SCALE);
+    for seat in 0..crate::rules::MAX_SEATS {
+        if !snap.live[seat] || snap.folded[seat] {
+            continue;
+        }
+        for i in 0..2 {
+            let (x, z, yaw) = hole_at(seat, i);
+            let part = if seat == 0 || snap.open[seat] {
+                snap.holes[seat][i].id() as usize
+            } else {
+                BACK + seat * 2 + i
+            };
+            let card_lift = if seat == 0 { lift } else { 0.0 };
+            cards[part] = pose(x, z, yaw, card_lift, HOLE_SCALE);
+        }
     }
     for (i, card) in snap.board.iter().enumerate() {
-        let x = (i as f32 - (snap.board.len() - 1) as f32 * 0.5) * 0.54;
-        cards[card.id() as usize] = pose(x, -0.06, 0., 0., BOARD_SCALE);
+        let x = (i as f32 - (snap.board.len() - 1) as f32 * 0.5) * 0.42;
+        cards[card.id() as usize] = pose(x, -0.02, 0., 0., BOARD_SCALE);
     }
     cards[SHOE] = pose(1.9, -0.09, 0.18, PILE_HEIGHT, BOARD_SCALE);
     cards
@@ -182,7 +202,8 @@ mod tests {
             let [u, v] = part[0].uv;
             let x = (u * image.width as f32).round() as usize - 120;
             let y = (v * image.height as f32).round() as usize - 168;
-            assert_eq!((y / 352) * 8 + x / 256, id.min(BACK));
+            let tile_id = if id >= BACK { BACK } else { id };
+            assert_eq!((y / 352) * 8 + x / 256, tile_id);
             let tile: Vec<_> = image
                 .rgba
                 .chunks_exact(image.width as usize * 4)
@@ -246,13 +267,15 @@ mod tests {
         let mut snap = Table::new().snapshot();
         let card = Card::from_id;
         snap.hero = [card(0), card(25)];
+        snap.holes[0] = snap.hero;
         snap.board = [8, 9, 10, 11, 12].map(card).to_vec();
         let down = poses(&snap);
         assert_eq!(down[..BACK].iter().filter(|&&p| p != hidden()).count(), 7);
-        snap.opp = Some([card(26), card(51)]);
+        snap.open[1] = true;
+        snap.holes[1] = [card(26), card(51)];
         let up = poses(&snap);
-        assert_eq!([up[26], up[51]], [down[BACK], down[BACK + 1]]);
-        assert_eq!([up[BACK], up[BACK + 1]], [hidden(); 2]);
+        assert_eq!([up[26], up[51]], [down[BACK + 2], down[BACK + 3]]);
+        assert_eq!([up[BACK + 2], up[BACK + 3]], [hidden(); 2]);
         for id in [0, 25, 8, 9, 10, 11, 12, SHOE] {
             assert_ne!(up[id], hidden());
             assert_eq!(up[id], down[id]);
@@ -263,14 +286,19 @@ mod tests {
     fn hole_cards_stay_inside_the_gold_line() {
         let snap = Table::new().snapshot();
         let cards = poses(&snap);
-        let reach = HOLE_SCALE * (HX * 0.09_f32.sin().abs() + HZ * 0.09_f32.cos());
-        for card in snap.hero {
-            let z = cards[card.id() as usize].w_axis.z;
-            assert!(z.abs() + reach < 1.18, "hero card at z={z}");
-        }
-        for part in [BACK, BACK + 1] {
-            let z = cards[part].w_axis.z;
-            assert!(z.abs() + reach < 1.18, "opponent card at z={z}");
+        let reach = HOLE_SCALE * HZ;
+        for seat in 0..crate::rules::MAX_SEATS {
+            for i in 0..2 {
+                let part = if seat == 0 {
+                    snap.hero[i].id() as usize
+                } else {
+                    BACK + seat * 2 + i
+                };
+                let at = cards[part].w_axis;
+                let x = at.x.abs() + reach;
+                let z = at.z.abs() + reach;
+                assert!(x < 2.18 && z < 1.18, "seat {seat} card at {}, {}", at.x, at.z);
+            }
         }
     }
 }

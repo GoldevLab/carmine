@@ -1,12 +1,10 @@
-const CACHE = "carmine-table-v2";
+const CACHE = "carmine-table-v3";
 const SHELL = [
   "./",
   "./index.html",
   "./manifest.webmanifest",
   "./icons/icon-192.png",
   "./icons/icon-512.png",
-  "./avatars/hero.vrm",
-  "./avatars/noir.vrm",
 ];
 
 self.addEventListener("install", (event) => {

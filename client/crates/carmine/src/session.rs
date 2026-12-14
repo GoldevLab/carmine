@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use anyhow::Result;
+use glam::Vec3;
 use motor_core::{FrameView, Scene};
 use motor_gpu::{request_device, wgpu, Engine, PostSettings, Swapchain, UiList};
 use winit::event_loop::OwnedDisplayHandle;
@@ -29,8 +30,7 @@ pub struct Session {
     swapchain: Swapchain,
     engine: Engine,
     deck_id: usize,
-    hero_id: usize,
-    noir_id: usize,
+    seat_ids: Vec<usize>,
     cast: Cast,
     max_dim: u32,
     drawn: [u32; 2],
@@ -58,8 +58,10 @@ impl Session {
         #[cfg(target_arch = "wasm32")]
         crate::report_web_progress(0.45, "Sentando a los jugadores…");
         let cast = crate::players::load_cast().await?;
-        let hero_id = engine.add_character(&device, &queue, &cast.hero_avatar())?;
-        let noir_id = engine.add_character(&device, &queue, &cast.noir_avatar())?;
+        let mut seat_ids = Vec::with_capacity(cast.seats.len());
+        for seat in 0..cast.seats.len() {
+            seat_ids.push(engine.add_character(&device, &queue, cast.avatar(seat))?);
+        }
         Ok(Self {
             window,
             instance,
@@ -68,8 +70,7 @@ impl Session {
             swapchain,
             engine,
             deck_id,
-            hero_id,
-            noir_id,
+            seat_ids,
             cast,
             max_dim,
             drawn: [w, h],
@@ -101,16 +102,43 @@ impl Session {
             .set_character_palette(&self.queue, self.deck_id, &deck::poses(snap));
     }
 
-    pub fn pose_players(&mut self, time: f32, snap: &Snapshot) {
-        let hero_lean = if snap.turn == 0 && !snap.done { 0.08 } else { 0.0 };
-        let noir_lean = if snap.turn == 1 && !snap.done { 0.1 } else { 0.0 };
+    pub fn salt(&self, seat: usize) -> u8 {
+        self.cast
+            .files
+            .get(seat)
+            .map(|file| crate::players::file_salt(file))
+            .unwrap_or(seat as u8)
+    }
+
+    pub fn pose_players(
+        &mut self,
+        time: f32,
+        acts: &[crate::players::Act; crate::rules::MAX_SEATS],
+        gain: f32,
+        mouth: [f32; crate::rules::MAX_SEATS],
+    ) {
         let sit = self.cast.sit.as_ref();
-        let hero = self.cast.hero.palette(time, hero_lean, sit).to_vec();
-        let noir = self.cast.noir.palette(time + 0.7, noir_lean, sit).to_vec();
-        self.engine
-            .set_character_palette(&self.queue, self.hero_id, &hero);
-        self.engine
-            .set_character_palette(&self.queue, self.noir_id, &noir);
+        for seat in 0..self.cast.seats.len() {
+            let pose = self.cast.seats[seat]
+                .palette(time + seat as f32 * 0.37, sit, acts[seat], gain)
+                .to_vec();
+            let id = self.seat_ids[seat];
+            self.engine.set_character_palette(&self.queue, id, &pose);
+            self.engine.set_character_blink(
+                &self.queue,
+                id,
+                crate::players::blink_weight(time, seat as f32 * 0.41),
+            );
+            self.engine.set_character_mouth(&self.queue, id, mouth[seat]);
+        }
+    }
+
+    pub fn heads(&self) -> [Vec3; crate::rules::MAX_SEATS] {
+        let mut heads = [Vec3::ZERO; crate::rules::MAX_SEATS];
+        for (seat, player) in self.cast.seats.iter().enumerate() {
+            heads[seat] = player.head();
+        }
+        heads
     }
 
     pub fn set_ui(&mut self, list: &mut UiList) {

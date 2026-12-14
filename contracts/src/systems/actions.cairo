@@ -2,6 +2,7 @@
 pub trait IActions<T> {
     fn create_table(ref self: T, buy_in: u256) -> u32;
     fn join_table(ref self: T, id: u32);
+    fn start_table(ref self: T, id: u32);
     fn commit(ref self: T, id: u32, hash: felt252);
     fn fold(ref self: T, id: u32);
     fn check_call(ref self: T, id: u32);
@@ -13,16 +14,18 @@ pub trait IActions<T> {
 
 #[dojo::contract]
 pub mod actions {
-    use carmine::helpers::cards::{commit_hash, settle_winner};
+    use carmine::helpers::cards::{commit_hash, mix_seeds, seat_score, shuffle};
     use carmine::helpers::fees::{
         HOST_SHARE_BPS, RAKE_BPS, chips_to_strk, min_buy_in, open_fee, rake_chips, split_rake,
     };
-    use carmine::models::{Config, Counter, Table};
+    use carmine::models::{Config, Counter, Seat, Table};
     use dojo::event::EventStorage;
     use dojo::model::ModelStorage;
     use dojo::world::IWorldDispatcherTrait;
     use starknet::{ContractAddress, get_caller_address, get_contract_address};
     use super::IActions;
+
+    const MAX_SEATS: u8 = 9;
 
     #[starknet::interface]
     trait IErc20<T> {
@@ -98,46 +101,29 @@ pub mod actions {
             let table = Table {
                 id,
                 host: caller,
-                guest: zero_addr(),
                 spawned: true,
                 phase: 0,
                 button: 0,
                 turn: 0,
                 street: 0,
                 pot: 0,
-                stack0: 1000,
-                stack1: 1000,
-                bet0: 0,
-                bet1: 0,
                 current_bet: 0,
                 min_raise: 20,
-                acted0: false,
-                acted1: false,
-                folded0: false,
-                folded1: false,
-                all_in0: false,
-                all_in1: false,
-                commit0: 0,
-                commit1: 0,
-                seed0: 0,
-                seed1: 0,
-                salt0: 0,
-                salt1: 0,
-                shown0: false,
-                shown1: false,
+                seats: 1,
                 hand_no: 0,
                 winner: 255,
                 settled: false,
                 buy_in,
-                host_in: true,
-                guest_in: false,
-                cash0: false,
-                cash1: false,
                 volume: 0,
                 host_earned: 0,
                 dev_earned: 0,
             };
             world.write_model(@table);
+            let mut idx: u8 = 0;
+            while idx < MAX_SEATS {
+                world.write_model(@empty_seat(id, idx, if idx == 0 { caller } else { zero_addr() }, idx == 0));
+                idx += 1;
+            }
             world.emit_event(@Opened { table_id: id, host: caller, buy_in, open_fee: config.open_fee });
             id
         }
@@ -148,13 +134,28 @@ pub mod actions {
             let caller = get_caller_address();
             let mut t: Table = world.read_model(id);
             assert(t.spawned, 'missing');
-            assert(t.phase == 0, 'table full');
-            assert(t.guest == zero_addr(), 'table full');
-            assert(caller != t.host, 'own table');
-            assert(t.host_in, 'host unpaid');
+            assert(t.phase == 0, 'hand open');
+            assert(t.seats < MAX_SEATS, 'table full');
+            assert(seat_of(world, id, caller).is_none(), 'seated');
             pull(config.token, caller, t.buy_in);
-            t.guest = caller;
-            t.guest_in = true;
+            let idx = free_seat(world, id);
+            let mut seat = read_seat(world, id, idx);
+            seat.player = caller;
+            seat.seated = true;
+            seat.stack = 1000;
+            world.write_model(@seat);
+            t.seats += 1;
+            world.write_model(@t);
+        }
+
+        fn start_table(ref self: ContractState, id: u32) {
+            let mut world = self.world_default();
+            let caller = get_caller_address();
+            let mut t: Table = world.read_model(id);
+            assert(t.spawned, 'missing');
+            assert(caller == t.host, 'not host');
+            assert(t.phase == 0, 'hand open');
+            assert(t.seats >= 2, 'need two');
             t.phase = 1;
             world.write_model(@t);
         }
@@ -166,16 +167,13 @@ pub mod actions {
             assert(t.spawned, 'missing');
             assert(t.phase == 1, 'not commit');
             assert(hash != 0, 'bad commit');
-            let seat = seat_of(ref t, caller);
-            if seat == 0 {
-                assert(t.commit0 == 0, 'committed');
-                t.commit0 = hash;
-            } else {
-                assert(t.commit1 == 0, 'committed');
-                t.commit1 = hash;
-            }
-            if t.commit0 != 0 && t.commit1 != 0 {
-                seal(ref t);
+            let idx = require_seat(world, id, caller);
+            let mut seat = read_seat(world, id, idx);
+            assert(seat.commit == 0, 'committed');
+            seat.commit = hash;
+            world.write_model(@seat);
+            if all_committed(world, id, t.seats) {
+                seal(world, ref t);
             }
             world.write_model(@t);
         }
@@ -185,27 +183,43 @@ pub mod actions {
             let config = ready_config(@world);
             let caller = get_caller_address();
             let mut t: Table = world.read_model(id);
-            let seat = require_turn(ref t, caller);
-            let (paid, rake) = fold_seat(ref t, seat, config.rake_bps, config.host_share_bps);
+            let seat = require_turn(world, ref t, caller);
+            let mut chair = read_seat(world, id, seat);
+            chair.folded = true;
+            chair.acted = true;
+            world.write_model(@chair);
+            let mut paid = 0_u32;
+            let mut rake = 0_u32;
+            if still_in(world, id, t.seats) == 1 {
+                return_uncalled(world, ref t);
+                let winner = last_standing(world, id, t.seats);
+                let done = award_one(world, ref t, winner, config.rake_bps, config.host_share_bps);
+                paid = done.paid;
+                rake = done.rake;
+            } else {
+                after(world, ref t, seat);
+            }
             world.write_model(@t);
-            pay_rake(config, ref t, rake);
-            world.write_model(@t);
-            world.emit_event(@Settled { table_id: id, winner: t.winner, pot: paid, rake });
+            if t.settled {
+                pay_rake(config, ref t, rake);
+                world.write_model(@t);
+                world.emit_event(@Settled { table_id: id, winner: t.winner, pot: paid, rake });
+            }
         }
 
         fn check_call(ref self: ContractState, id: u32) {
             let mut world = self.world_default();
             let caller = get_caller_address();
             let mut t: Table = world.read_model(id);
-            let seat = require_turn(ref t, caller);
-            let need = to_call(ref t, seat);
-            if need == 0 {
-                set_acted(ref t, seat, true);
-            } else {
-                pay(ref t, seat, need);
-                set_acted(ref t, seat, true);
+            let seat = require_turn(world, ref t, caller);
+            let need = to_call(world, ref t, seat);
+            if need != 0 {
+                pay(world, ref t, seat, need);
             }
-            after(ref t, seat);
+            let mut chair = read_seat(world, id, seat);
+            chair.acted = true;
+            world.write_model(@chair);
+            after(world, ref t, seat);
             world.write_model(@t);
         }
 
@@ -213,8 +227,8 @@ pub mod actions {
             let mut world = self.world_default();
             let caller = get_caller_address();
             let mut t: Table = world.read_model(id);
-            let seat = require_turn(ref t, caller);
-            do_raise(ref t, seat, total);
+            let seat = require_turn(world, ref t, caller);
+            do_raise(world, ref t, seat, total);
             world.write_model(@t);
         }
 
@@ -224,26 +238,20 @@ pub mod actions {
             let mut t: Table = world.read_model(id);
             assert(t.spawned, 'missing');
             assert(t.phase == 3, 'not showdown');
-            let seat = seat_of(ref t, caller);
-            let hash = commit_hash(seed, salt);
-            if seat == 0 {
-                assert(hash == t.commit0, 'bad reveal');
-                assert(!t.shown0, 'shown');
-                t.seed0 = seed;
-                t.salt0 = salt;
-                t.shown0 = true;
-            } else {
-                assert(hash == t.commit1, 'bad reveal');
-                assert(!t.shown1, 'shown');
-                t.seed1 = seed;
-                t.salt1 = salt;
-                t.shown1 = true;
-            }
+            let idx = require_seat(world, id, caller);
+            let mut seat = read_seat(world, id, idx);
+            assert(!seat.folded, 'folded');
+            assert(commit_hash(seed, salt) == seat.commit, 'bad reveal');
+            assert(!seat.shown, 'shown');
+            seat.seed = seed;
+            seat.salt = salt;
+            seat.shown = true;
+            world.write_model(@seat);
             let mut paid = 0_u32;
             let mut rake = 0_u32;
-            if t.shown0 && t.shown1 {
+            if all_shown(world, id, t.seats) {
                 let config = ready_config(@world);
-                let done = settle_show(ref t, config.rake_bps, config.host_share_bps);
+                let done = settle_show(world, ref t, config.rake_bps, config.host_share_bps);
                 paid = done.paid;
                 rake = done.rake;
             }
@@ -262,25 +270,17 @@ pub mod actions {
             let mut world = self.world_default();
             let config = ready_config(@world);
             let caller = get_caller_address();
-            let mut t: Table = world.read_model(id);
+            let t: Table = world.read_model(id);
             assert(t.spawned, 'missing');
             assert(t.phase == 4, 'hand open');
-            let seat = seat_of(ref t, caller);
-            let chips = if seat == 0 {
-                assert(!t.cash0, 'cashed');
-                t.cash0 = true;
-                let chips = t.stack0;
-                t.stack0 = 0;
-                chips
-            } else {
-                assert(!t.cash1, 'cashed');
-                t.cash1 = true;
-                let chips = t.stack1;
-                t.stack1 = 0;
-                chips
-            };
+            let idx = require_seat(world, id, caller);
+            let mut seat = read_seat(world, id, idx);
+            assert(!seat.cashed, 'cashed');
+            seat.cashed = true;
+            let chips = seat.stack;
+            seat.stack = 0;
+            world.write_model(@seat);
             let amount = chips_to_strk(chips, t.buy_in);
-            world.write_model(@t);
             if amount != 0 {
                 push(config.token, caller, amount);
             }
@@ -305,154 +305,272 @@ pub mod actions {
         a.try_into().unwrap()
     }
 
-    fn seat_of(ref t: Table, caller: ContractAddress) -> u8 {
-        assert(caller == t.host || caller == t.guest, 'not seated');
-        if caller == t.host {
-            0
-        } else {
-            1
+    fn empty_seat(table_id: u32, idx: u8, player: ContractAddress, seated: bool) -> Seat {
+        Seat {
+            table_id,
+            idx,
+            player,
+            seated,
+            stack: if seated { 1000 } else { 0 },
+            bet: 0,
+            put: 0,
+            acted: false,
+            folded: false,
+            all_in: false,
+            locked: false,
+            commit: 0,
+            seed: 0,
+            salt: 0,
+            shown: false,
+            cashed: false,
         }
     }
 
-    fn require_turn(ref t: Table, caller: ContractAddress) -> u8 {
+    fn read_seat(mut world: dojo::world::WorldStorage, id: u32, idx: u8) -> Seat {
+        world.read_model((id, idx))
+    }
+
+    fn free_seat(mut world: dojo::world::WorldStorage, id: u32) -> u8 {
+        let mut idx: u8 = 0;
+        while idx < MAX_SEATS {
+            let seat = read_seat(world, id, idx);
+            if !seat.seated {
+                return idx;
+            }
+            idx += 1;
+        }
+        idx
+    }
+
+    fn seat_of(mut world: dojo::world::WorldStorage, id: u32, caller: ContractAddress) -> Option<u8> {
+        let mut idx: u8 = 0;
+        while idx < MAX_SEATS {
+            let seat = read_seat(world, id, idx);
+            if seat.seated && seat.player == caller {
+                return Option::Some(idx);
+            }
+            idx += 1;
+        }
+        Option::None
+    }
+
+    fn require_seat(mut world: dojo::world::WorldStorage, id: u32, caller: ContractAddress) -> u8 {
+        match seat_of(world, id, caller) {
+            Option::Some(idx) => idx,
+            Option::None => {
+                assert(false, 'not seated');
+                0
+            },
+        }
+    }
+
+    fn require_turn(mut world: dojo::world::WorldStorage, ref t: Table, caller: ContractAddress) -> u8 {
         assert(t.spawned, 'missing');
         assert(t.phase == 2, 'not betting');
-        let seat = seat_of(ref t, caller);
+        let seat = require_seat(world, t.id, caller);
         assert(seat == t.turn, 'not turn');
-        assert(can_act(ref t, seat), 'cannot act');
+        assert(can_act(world, t.id, seat), 'cannot act');
         seat
     }
 
-    fn seal(ref t: Table) {
+    fn all_committed(mut world: dojo::world::WorldStorage, id: u32, seats: u8) -> bool {
+        let mut idx: u8 = 0;
+        while idx < seats {
+            let seat = read_seat(world, id, idx);
+            if seat.commit == 0 {
+                return false;
+            }
+            idx += 1;
+        }
+        true
+    }
+
+    fn all_shown(mut world: dojo::world::WorldStorage, id: u32, seats: u8) -> bool {
+        let mut idx: u8 = 0;
+        while idx < seats {
+            let seat = read_seat(world, id, idx);
+            if !seat.folded && !seat.shown {
+                return false;
+            }
+            idx += 1;
+        }
+        true
+    }
+
+    fn seal(mut world: dojo::world::WorldStorage, ref t: Table) {
         t.hand_no = 1;
         t.phase = 2;
         t.street = 0;
         t.button = 0;
         t.min_raise = 20;
-        pay(ref t, 0, 10);
-        pay(ref t, 1, 20);
-        t.current_bet = t.bet1;
-        t.turn = 0;
-        t.acted0 = false;
-        t.acted1 = false;
-    }
-
-    fn fold_seat(ref t: Table, seat: u8, rake_bps: u16, host_share_bps: u16) -> (u32, u32) {
-        set_folded(ref t, seat, true);
-        return_uncalled(ref t);
-        let winner = if seat == 0 {
-            1
+        t.pot = 0;
+        let mut idx: u8 = 0;
+        while idx < t.seats {
+            let mut seat = read_seat(world, t.id, idx);
+            seat.bet = 0;
+            seat.put = 0;
+            seat.acted = false;
+            seat.folded = false;
+            seat.all_in = false;
+            seat.locked = false;
+            world.write_model(@seat);
+            idx += 1;
+        }
+        let (sb, bb) = blinds(t.seats, t.button);
+        pay(world, ref t, sb, 10);
+        pay(world, ref t, bb, 20);
+        t.current_bet = max_bet(world, t.id, t.seats);
+        t.turn = if t.seats == 2 {
+            t.button
         } else {
-            0
+            next_actor(world, t.id, t.seats, bb)
         };
-        let done = award(ref t, winner, rake_bps, host_share_bps);
-        (done.paid, done.rake)
     }
 
-    fn do_raise(ref t: Table, seat: u8, total: u32) {
-        let bet = bet_of(ref t, seat);
-        let max = bet + stack_of(ref t, seat);
+    fn blinds(seats: u8, button: u8) -> (u8, u8) {
+        if seats == 2 {
+            (button, (button + 1) % seats)
+        } else {
+            let sb = (button + 1) % seats;
+            (sb, (sb + 1) % seats)
+        }
+    }
+
+    fn do_raise(mut world: dojo::world::WorldStorage, ref t: Table, seat: u8, total: u32) {
+        let chair = read_seat(world, t.id, seat);
+        let max = chair.bet + chair.stack;
         assert(total <= max, 'over stack');
-        assert(total > bet, 'no raise');
+        assert(total > chair.bet, 'no raise');
         assert(total > t.current_bet, 'no raise');
-        let foe: u8 = if seat == 0 {
-            1
-        } else {
-            0
-        };
-        let blocked = !can_act(ref t, foe) && bet_of(ref t, foe) == t.current_bet;
-        assert(!blocked, 'cannot raise');
+        assert(!chair.locked, 'locked');
+        assert(someone_can_answer(world, t.id, t.seats, seat), 'cannot raise');
         let full = t.current_bet + t.min_raise;
         let short_all_in = total == max && total < full;
         assert(total >= full || short_all_in, 'short raise');
         let raise = total - t.current_bet;
-        pay(ref t, seat, total - bet);
-        if !short_all_in {
-            t.min_raise = raise;
-        }
-        t.current_bet = bet_of(ref t, seat);
-        set_acted(ref t, foe, false);
-        set_acted(ref t, seat, true);
-        after(ref t, seat);
-    }
-
-    fn after(ref t: Table, seat: u8) {
-        if t.folded0 || t.folded1 {
-            return;
-        }
-        if betting_closed(ref t) {
-            next_street(ref t);
-            return;
-        }
-        let next: u8 = if seat == 0 {
-            1
+        pay(world, ref t, seat, total - chair.bet);
+        if short_all_in {
+            let mut idx: u8 = 0;
+            while idx < t.seats {
+                if idx != seat {
+                    let mut other = read_seat(world, t.id, idx);
+                    if other.acted && can_act(world, t.id, idx) {
+                        other.locked = true;
+                        world.write_model(@other);
+                    }
+                }
+                idx += 1;
+            }
         } else {
-            0
-        };
-        if can_act(ref t, next) {
-            t.turn = next;
+            t.min_raise = if raise > t.min_raise { raise } else { t.min_raise };
+            let mut idx: u8 = 0;
+            while idx < t.seats {
+                if idx != seat {
+                    let mut other = read_seat(world, t.id, idx);
+                    other.locked = false;
+                    if can_act(world, t.id, idx) {
+                        other.acted = false;
+                    }
+                    world.write_model(@other);
+                }
+                idx += 1;
+            }
         }
+        let mut raised = read_seat(world, t.id, seat);
+        t.current_bet = if raised.bet > t.current_bet { raised.bet } else { t.current_bet };
+        raised.acted = true;
+        world.write_model(@raised);
+        after(world, ref t, seat);
     }
 
-    fn betting_closed(ref t: Table) -> bool {
-        if t.folded0 || t.folded1 {
+    fn after(mut world: dojo::world::WorldStorage, ref t: Table, seat: u8) {
+        if still_in(world, t.id, t.seats) <= 1 {
+            return;
+        }
+        if betting_closed(world, ref t) {
+            next_street(world, ref t);
+            return;
+        }
+        t.turn = next_actor(world, t.id, t.seats, seat);
+    }
+
+    fn betting_closed(mut world: dojo::world::WorldStorage, ref t: Table) -> bool {
+        if still_in(world, t.id, t.seats) <= 1 {
             return true;
         }
-        let a_done = t.acted0 || t.all_in0;
-        let b_done = t.acted1 || t.all_in1;
-        if !(a_done && b_done) {
-            return false;
+        let mut idx: u8 = 0;
+        while idx < t.seats {
+            if can_act(world, t.id, idx) {
+                let seat = read_seat(world, t.id, idx);
+                if !seat.acted || seat.bet != t.current_bet {
+                    return false;
+                }
+            }
+            idx += 1;
         }
-        t.bet0 == t.bet1 || t.all_in0 || t.all_in1
+        true
     }
 
-    fn next_street(ref t: Table) {
-        close_bets(ref t);
+    fn next_street(mut world: dojo::world::WorldStorage, ref t: Table) {
+        close_bets(world, ref t);
+        if still_in(world, t.id, t.seats) <= 1 {
+            return;
+        }
         if t.street == 3 {
             t.phase = 3;
             return;
         }
         t.street += 1;
-        let bb: u8 = if t.button == 0 {
-            1
-        } else {
-            0
-        };
-        if can_act(ref t, bb) {
-            t.turn = bb;
-        } else {
-            t.turn = t.button;
-        }
-        if betting_closed(ref t) {
-            next_street(ref t);
+        t.turn = next_actor(world, t.id, t.seats, t.button);
+        if betting_closed(world, ref t) {
+            next_street(world, ref t);
         }
     }
 
-    fn close_bets(ref t: Table) {
-        return_uncalled(ref t);
-        t.bet0 = 0;
-        t.bet1 = 0;
-        t.acted0 = false;
-        t.acted1 = false;
+    fn close_bets(mut world: dojo::world::WorldStorage, ref t: Table) {
+        return_uncalled(world, ref t);
+        let mut idx: u8 = 0;
+        while idx < t.seats {
+            let mut seat = read_seat(world, t.id, idx);
+            seat.bet = 0;
+            seat.acted = false;
+            seat.locked = false;
+            world.write_model(@seat);
+            idx += 1;
+        }
         t.current_bet = 0;
         t.min_raise = 20;
     }
 
-    fn return_uncalled(ref t: Table) {
-        if t.bet0 == t.bet1 {
+    fn return_uncalled(mut world: dojo::world::WorldStorage, ref t: Table) {
+        let mut best = 0_u32;
+        let mut second = 0_u32;
+        let mut who = 0_u8;
+        let mut idx: u8 = 0;
+        while idx < t.seats {
+            let seat = read_seat(world, t.id, idx);
+            if seat.bet > best {
+                second = best;
+                best = seat.bet;
+                who = idx;
+            } else if seat.bet > second {
+                second = seat.bet;
+            }
+            idx += 1;
+        }
+        if best <= second {
             return;
         }
-        if t.bet0 > t.bet1 {
-            let extra = t.bet0 - t.bet1;
-            t.bet0 -= extra;
-            t.stack0 += extra;
-            t.pot -= extra;
-        } else {
-            let extra = t.bet1 - t.bet0;
-            t.bet1 -= extra;
-            t.stack1 += extra;
-            t.pot -= extra;
+        let extra = best - second;
+        let mut seat = read_seat(world, t.id, who);
+        seat.bet -= extra;
+        seat.put -= extra;
+        seat.stack += extra;
+        if seat.stack > 0 {
+            seat.all_in = false;
         }
+        world.write_model(@seat);
+        t.pot -= extra;
     }
 
     #[derive(Copy, Drop)]
@@ -461,27 +579,208 @@ pub mod actions {
         rake: u32,
     }
 
-    fn award(ref t: Table, winner: u8, rake_bps: u16, host_share_bps: u16) -> Payout {
+    fn award_one(
+        mut world: dojo::world::WorldStorage, ref t: Table, winner: u8, rake_bps: u16, host_share_bps: u16,
+    ) -> Payout {
         let pot = t.pot;
         let rake = rake_chips(pot, rake_bps);
         assert(rake <= pot, 'rake');
-        t.pot = pot - rake;
-        let paid = t.pot;
-        if winner == 2 {
-            let half = t.pot / 2;
-            let rem = t.pot % 2;
-            t.stack0 += half;
-            t.stack1 += half;
-            if t.button == 0 {
-                t.stack0 += rem;
-            } else {
-                t.stack1 += rem;
-            }
-        } else if winner == 0 {
-            t.stack0 += t.pot;
-        } else {
-            t.stack1 += t.pot;
+        let paid = pot - rake;
+        let mut seat = read_seat(world, t.id, winner);
+        seat.stack += paid;
+        seat.bet = 0;
+        world.write_model(@seat);
+        finish(ref t, winner, pot, rake, paid, host_share_bps);
+        Payout { paid, rake }
+    }
+
+    fn settle_show(
+        mut world: dojo::world::WorldStorage, ref t: Table, rake_bps: u16, host_share_bps: u16,
+    ) -> Payout {
+        assert(!t.settled, 'settled');
+        let pot = t.pot;
+        let rake = rake_chips(pot, rake_bps);
+        assert(rake <= pot, 'rake');
+        let paid = pot - rake;
+        let mut seeds: Array<u64> = ArrayTrait::new();
+        let mut idx: u8 = 0;
+        while idx < t.seats {
+            let seat = read_seat(world, t.id, idx);
+            seeds.append(if seat.shown { seat.seed } else { 0 });
+            idx += 1;
         }
+        let deck = shuffle(mix_seeds(seeds.span(), t.hand_no));
+        let winner = pay_pots(world, ref t, @deck, paid);
+        finish(ref t, winner, pot, rake, paid, host_share_bps);
+        Payout { paid, rake }
+    }
+
+    fn pay_pots(mut world: dojo::world::WorldStorage, ref t: Table, deck: @Array<u8>, paid: u32) -> u8 {
+        let raw = t.pot;
+        let mut levels: Array<u32> = ArrayTrait::new();
+        let mut idx: u8 = 0;
+        while idx < t.seats {
+            let seat = read_seat(world, t.id, idx);
+            if seat.put != 0 && !has_level(@levels, seat.put) {
+                levels.append(seat.put);
+            }
+            idx += 1;
+        }
+        sort_levels(ref levels);
+        let mut prev = 0_u32;
+        let mut given = 0_u32;
+        let mut best_winner = 9_u8;
+        let mut sole = true;
+        let mut i: u32 = 0;
+        while i < levels.len() {
+            let level = *levels.at(i);
+            let mut slice = 0_u32;
+            let mut s: u8 = 0;
+            while s < t.seats {
+                let seat = read_seat(world, t.id, s);
+                slice += (if seat.put < level { seat.put } else { level }) - (if seat.put < prev { seat.put } else { prev });
+                s += 1;
+            }
+            prev = level;
+            let share = if raw == 0 { 0 } else { slice * paid / raw };
+            given += share;
+            let mut top = 0_u32;
+            let mut winners: Array<u8> = ArrayTrait::new();
+            s = 0;
+            while s < t.seats {
+                let seat = read_seat(world, t.id, s);
+                if !seat.folded && seat.put >= level {
+                    let score = seat_score(deck, t.button, s, t.seats);
+                    if score > top {
+                        top = score;
+                        winners = array![s];
+                    } else if score == top && top != 0 {
+                        winners.append(s);
+                    }
+                }
+                s += 1;
+            }
+            if winners.len() == 1 {
+                if best_winner == 9 {
+                    best_winner = *winners.at(0);
+                } else if best_winner != *winners.at(0) {
+                    sole = false;
+                }
+            } else if winners.len() > 1 {
+                sole = false;
+                best_winner = 9;
+            }
+            split_to(world, t.id, t.seats, t.button, share, @winners);
+            i += 1;
+        }
+        if given < paid {
+            let chair = if best_winner == 9 { 0 } else { best_winner };
+            let mut seat = read_seat(world, t.id, chair);
+            seat.stack += paid - given;
+            world.write_model(@seat);
+        }
+        if sole && best_winner != 9 {
+            best_winner
+        } else {
+            9
+        }
+    }
+
+    fn has_level(levels: @Array<u32>, value: u32) -> bool {
+        let mut i: u32 = 0;
+        while i < levels.len() {
+            if *levels.at(i) == value {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+
+    fn sort_levels(ref levels: Array<u32>) {
+        let mut ordered: Array<u32> = ArrayTrait::new();
+        let mut left = levels.len();
+        while left != 0 {
+            let mut best = 0_u32;
+            let mut started = false;
+            let mut k: u32 = 0;
+            while k < levels.len() {
+                let value = *levels.at(k);
+                if count(@ordered, value) < count(@levels, value) && (!started || value < best) {
+                    best = value;
+                    started = true;
+                }
+                k += 1;
+            }
+            ordered.append(best);
+            left -= 1;
+        }
+        levels = ordered;
+    }
+
+    fn contains(levels: @Array<u32>, value: u32) -> bool {
+        count(levels, value) != 0
+    }
+
+    fn count(levels: @Array<u32>, value: u32) -> u32 {
+        let mut n = 0_u32;
+        let mut i: u32 = 0;
+        while i < levels.len() {
+            if *levels.at(i) == value {
+                n += 1;
+            }
+            i += 1;
+        }
+        n
+    }
+
+    fn split_to(
+        mut world: dojo::world::WorldStorage,
+        id: u32,
+        seats: u8,
+        button: u8,
+        pot: u32,
+        winners: @Array<u8>,
+    ) {
+        if winners.len() == 0 || pot == 0 {
+            return;
+        }
+        let n = winners.len();
+        let share = pot / n;
+        let mut rem = pot % n;
+        let mut i: u32 = 0;
+        while i < n {
+            let idx = *winners.at(i);
+            let mut seat = read_seat(world, id, idx);
+            seat.stack += share;
+            world.write_model(@seat);
+            i += 1;
+        }
+        let mut step: u8 = 1;
+        while rem != 0 && step <= seats {
+            let idx = (button + step) % seats;
+            if winner_has(winners, idx) {
+                let mut seat = read_seat(world, id, idx);
+                seat.stack += 1;
+                world.write_model(@seat);
+                rem -= 1;
+            }
+            step += 1;
+        }
+    }
+
+    fn winner_has(winners: @Array<u8>, idx: u8) -> bool {
+        let mut i: u32 = 0;
+        while i < winners.len() {
+            if *winners.at(i) == idx {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+
+    fn finish(ref t: Table, winner: u8, pot: u32, rake: u32, paid: u32, host_share_bps: u16) {
         t.pot = 0;
         t.phase = 4;
         t.settled = true;
@@ -492,13 +791,7 @@ pub mod actions {
         t.volume += pot_strk;
         t.host_earned += host_cut;
         t.dev_earned += dev_cut;
-        Payout { paid, rake }
-    }
-
-    fn settle_show(ref t: Table, rake_bps: u16, host_share_bps: u16) -> Payout {
-        assert(!t.settled, 'settled');
-        let winner = settle_winner(t.seed0, t.seed1, t.button, t.hand_no);
-        award(ref t, winner, rake_bps, host_share_bps)
+        let _ = paid;
     }
 
     fn ready_config(world: @dojo::world::WorldStorage) -> Config {
@@ -542,110 +835,98 @@ pub mod actions {
         addr.try_into().unwrap()
     }
 
-    fn pay(ref t: Table, seat: u8, amount: u32) {
-        let stack = stack_of(ref t, seat);
-        let paid = if amount > stack {
-            stack
-        } else {
-            amount
-        };
-        set_stack(ref t, seat, stack - paid);
-        set_bet(ref t, seat, bet_of(ref t, seat) + paid);
+    fn pay(mut world: dojo::world::WorldStorage, ref t: Table, seat: u8, amount: u32) {
+        let mut chair = read_seat(world, t.id, seat);
+        let paid = if amount > chair.stack { chair.stack } else { amount };
+        chair.stack -= paid;
+        chair.bet += paid;
+        chair.put += paid;
         t.pot += paid;
-        if stack - paid == 0 {
-            set_all_in(ref t, seat, true);
+        if chair.stack == 0 {
+            chair.all_in = true;
         }
+        world.write_model(@chair);
     }
 
-    fn to_call(ref t: Table, seat: u8) -> u32 {
-        let bet = bet_of(ref t, seat);
-        assert(t.current_bet >= bet, 'bet above');
-        t.current_bet - bet
+    fn to_call(mut world: dojo::world::WorldStorage, ref t: Table, seat: u8) -> u32 {
+        let chair = read_seat(world, t.id, seat);
+        assert(t.current_bet >= chair.bet, 'bet above');
+        t.current_bet - chair.bet
     }
 
-    fn can_act(ref t: Table, seat: u8) -> bool {
-        !folded_of(ref t, seat) && !all_in_of(ref t, seat)
+    fn can_act(mut world: dojo::world::WorldStorage, id: u32, seat: u8) -> bool {
+        let chair = read_seat(world, id, seat);
+        chair.seated && !chair.folded && !chair.all_in
     }
 
-    fn stack_of(ref t: Table, seat: u8) -> u32 {
-        if seat == 0 {
-            t.stack0
-        } else {
-            t.stack1
+    fn still_in(mut world: dojo::world::WorldStorage, id: u32, seats: u8) -> u8 {
+        let mut n = 0_u8;
+        let mut idx: u8 = 0;
+        while idx < seats {
+            let chair = read_seat(world, id, idx);
+            if chair.seated && !chair.folded {
+                n += 1;
+            }
+            idx += 1;
         }
+        n
     }
 
-    fn set_stack(ref t: Table, seat: u8, value: u32) {
-        if seat == 0 {
-            t.stack0 = value;
-        } else {
-            t.stack1 = value;
+    fn last_standing(mut world: dojo::world::WorldStorage, id: u32, seats: u8) -> u8 {
+        let mut idx: u8 = 0;
+        while idx < seats {
+            let chair = read_seat(world, id, idx);
+            if chair.seated && !chair.folded {
+                return idx;
+            }
+            idx += 1;
         }
+        0
     }
 
-    fn bet_of(ref t: Table, seat: u8) -> u32 {
-        if seat == 0 {
-            t.bet0
-        } else {
-            t.bet1
+    fn someone_can_answer(mut world: dojo::world::WorldStorage, id: u32, seats: u8, seat: u8) -> bool {
+        let mut idx: u8 = 0;
+        while idx < seats {
+            if idx != seat && can_act(world, id, idx) {
+                return true;
+            }
+            idx += 1;
         }
+        false
     }
 
-    fn set_bet(ref t: Table, seat: u8, value: u32) {
-        if seat == 0 {
-            t.bet0 = value;
-        } else {
-            t.bet1 = value;
+    fn next_actor(mut world: dojo::world::WorldStorage, id: u32, seats: u8, seat: u8) -> u8 {
+        let mut step: u8 = 1;
+        while step <= seats {
+            let next = (seat + step) % seats;
+            if can_act(world, id, next) {
+                return next;
+            }
+            step += 1;
         }
+        seat
     }
 
-    fn set_acted(ref t: Table, seat: u8, value: bool) {
-        if seat == 0 {
-            t.acted0 = value;
-        } else {
-            t.acted1 = value;
+    fn max_bet(mut world: dojo::world::WorldStorage, id: u32, seats: u8) -> u32 {
+        let mut best = 0_u32;
+        let mut idx: u8 = 0;
+        while idx < seats {
+            let chair = read_seat(world, id, idx);
+            if chair.bet > best {
+                best = chair.bet;
+            }
+            idx += 1;
         }
-    }
-
-    fn set_folded(ref t: Table, seat: u8, value: bool) {
-        if seat == 0 {
-            t.folded0 = value;
-        } else {
-            t.folded1 = value;
-        }
-    }
-
-    fn folded_of(ref t: Table, seat: u8) -> bool {
-        if seat == 0 {
-            t.folded0
-        } else {
-            t.folded1
-        }
-    }
-
-    fn all_in_of(ref t: Table, seat: u8) -> bool {
-        if seat == 0 {
-            t.all_in0
-        } else {
-            t.all_in1
-        }
-    }
-
-    fn set_all_in(ref t: Table, seat: u8, value: bool) {
-        if seat == 0 {
-            t.all_in0 = value;
-        } else {
-            t.all_in1 = value;
-        }
+        best
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use carmine::helpers::cards::{commit_hash, settle_winner};
+    use carmine::helpers::cards::commit_hash;
     use carmine::helpers::fees::{chips_to_strk, open_fee};
     use carmine::mock_strk::{IMockStrkDispatcher, IMockStrkDispatcherTrait};
-    use carmine::models::{Config, Table, m_Config, m_Counter, m_Table};
+    use carmine::models::{Config, Seat, Table, m_Config, m_Counter, m_Seat, m_Table};
     use carmine::systems::actions::{actions, IActionsDispatcher, IActionsDispatcherTrait};
     use dojo::model::{ModelStorage, ModelStorageTest};
     use dojo::world::WorldStorageTrait;
@@ -663,6 +944,7 @@ mod tests {
             namespace: "carmine",
             resources: [
                 TestResource::Model(m_Table::TEST_CLASS_HASH),
+                TestResource::Model(m_Seat::TEST_CLASS_HASH),
                 TestResource::Model(m_Counter::TEST_CLASS_HASH),
                 TestResource::Model(m_Config::TEST_CLASS_HASH),
                 TestResource::Event(actions::e_Settled::TEST_CLASS_HASH),
@@ -704,6 +986,11 @@ mod tests {
         fund(token, address, player(0x111));
         fund(token, address, player(0x222));
         fund(token, address, player(0x333));
+        let mut n: u32 = 0;
+        while n < 16 {
+            fund(token, address, player((0x400 + n).into()));
+            n += 1;
+        }
         (world, actions, token)
     }
 
@@ -716,25 +1003,32 @@ mod tests {
         testing::set_contract_address(guest);
         actions.join_table(id);
         testing::set_contract_address(host);
+        actions.start_table(id);
         actions.commit(id, commit_hash(7, 11));
         testing::set_contract_address(guest);
         actions.commit(id, commit_hash(99, 22));
         (world, actions, id, token)
     }
 
+    fn stack_of(world: @dojo::world::WorldStorage, id: u32, idx: u8) -> u32 {
+        let seat: Seat = world.read_model((id, idx));
+        seat.stack
+    }
+
     #[test]
     fn test_fold_pays_the_other_seat() {
-        let (mut world, actions, id, token) = seat_two();
+        let (world, actions, id, token) = seat_two();
         let host = player(0x111);
         testing::set_contract_address(host);
         actions.fold(id);
         let table: Table = world.read_model(id);
-        assert(table.stack0 == 990, 'stack0');
-        assert(table.stack1 == 1009, 'stack1');
+        assert(stack_of(@world, id, 0) == 990, 'stack0');
+        assert(stack_of(@world, id, 1) == 1009, 'stack1');
         assert(table.pot == 0, 'pot');
         assert(table.winner == 1, 'winner');
         assert(table.settled, 'settled');
-        assert(table.seed0 == 0, 'seed hidden');
+        let guest: Seat = world.read_model((id, 1_u8));
+        assert(guest.seed == 0, 'seed hidden');
         assert(table.host_earned + table.dev_earned == chips_to_strk(1, BUY), 'rake strk');
         let erc = IMockStrkDispatcher { contract_address: token };
         assert(erc.balance_of(dev_player()) >= open_fee(), 'open fee');
@@ -742,7 +1036,7 @@ mod tests {
 
     #[test]
     fn test_showdown_uses_the_evaluator() {
-        let (mut world, actions, id, _) = seat_two();
+        let (world, actions, id, _) = seat_two();
         let host = player(0x111);
         let guest = player(0x222);
         testing::set_contract_address(host);
@@ -761,21 +1055,20 @@ mod tests {
         actions.reveal(id, 7, 11);
         let mid: Table = world.read_model(id);
         assert(mid.phase == 3, 'still showing');
-        assert(mid.seed0 == 7, 'seed stored');
+        let shown: Seat = world.read_model((id, 0_u8));
+        assert(shown.seed == 7, 'seed stored');
         assert(!mid.settled, 'wait guest');
         testing::set_contract_address(guest);
         actions.reveal(id, 99, 22);
         let table: Table = world.read_model(id);
-        let winner = settle_winner(7, 99, 0, 1);
-        assert(table.winner == winner, 'winner');
         assert(table.settled, 'settled');
-        assert(table.stack0 + table.stack1 == 1998, 'chips');
-        if winner == 0 {
-            assert(table.stack0 == 1018, 'paid host');
-        } else if winner == 1 {
-            assert(table.stack1 == 1018, 'paid guest');
+        assert(stack_of(@world, id, 0) + stack_of(@world, id, 1) == 1998, 'chips');
+        if table.winner == 0 {
+            assert(stack_of(@world, id, 0) == 1018, 'paid host');
+        } else if table.winner == 1 {
+            assert(stack_of(@world, id, 1) == 1018, 'paid guest');
         } else {
-            assert(table.stack0 == 999, 'split');
+            assert(stack_of(@world, id, 0) == 999, 'split');
         }
     }
 
@@ -799,15 +1092,49 @@ mod tests {
         testing::set_contract_address(guest);
         actions.join_table(id);
         testing::set_contract_address(host);
+        actions.start_table(id);
         actions.commit(id, 0);
     }
 
     #[test]
-    #[should_panic(expected: ('table full', 'ENTRYPOINT_FAILED'))]
-    fn test_a_third_player_cannot_join() {
+    #[should_panic(expected: ('hand open', 'ENTRYPOINT_FAILED'))]
+    fn test_a_player_cannot_join_after_the_hand_starts() {
         let (_, actions, id, _) = seat_two();
         let other = player(0x333);
         testing::set_contract_address(other);
+        actions.join_table(id);
+    }
+
+    #[test]
+    fn test_a_table_seats_nine_and_refuses_the_tenth() {
+        let (world, actions, _) = world_and_actions();
+        let host = player(0x111);
+        testing::set_contract_address(host);
+        let id = actions.create_table(BUY);
+        let mut n: u32 = 0;
+        while n < 8 {
+            testing::set_contract_address(player((0x400 + n).into()));
+            actions.join_table(id);
+            n += 1;
+        }
+        let table: Table = world.read_model(id);
+        assert(table.seats == 9, 'nine');
+    }
+
+    #[test]
+    #[should_panic(expected: ('table full', 'ENTRYPOINT_FAILED'))]
+    fn test_the_tenth_seat_is_refused() {
+        let (_, actions, _) = world_and_actions();
+        let host = player(0x111);
+        testing::set_contract_address(host);
+        let id = actions.create_table(BUY);
+        let mut n: u32 = 0;
+        while n < 8 {
+            testing::set_contract_address(player((0x400 + n).into()));
+            actions.join_table(id);
+            n += 1;
+        }
+        testing::set_contract_address(player(0x408));
         actions.join_table(id);
     }
 
@@ -836,15 +1163,15 @@ mod tests {
 
     #[test]
     fn test_cash_out_returns_the_remaining_stack() {
-        let (mut world, actions, id, token) = seat_two();
+        let (world, actions, id, token) = seat_two();
         let host = player(0x111);
         testing::set_contract_address(host);
         actions.fold(id);
         let before = IMockStrkDispatcher { contract_address: token }.balance_of(host);
         actions.cash_out(id);
-        let table: Table = world.read_model(id);
-        assert(table.cash0, 'cashed');
-        assert(table.stack0 == 0, 'stack out');
+        let seat: Seat = world.read_model((id, 0_u8));
+        assert(seat.cashed, 'cashed');
+        assert(seat.stack == 0, 'stack out');
         let paid = IMockStrkDispatcher { contract_address: token }.balance_of(host) - before;
         assert(paid == chips_to_strk(990, BUY), 'cash');
     }

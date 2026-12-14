@@ -10,8 +10,8 @@ RUN rustup target add wasm32-unknown-unknown \
 
 # Pin the published motor. A shallow clone of main breaks as soon as HEAD moves.
 RUN git clone https://github.com/GoldevLab/astral-clash-arena.git /build/motor \
-    && git -C /build/motor checkout --detach 7d6db32e431b8b0d454a5e3037174b2cbdcd74a1 \
-    && test "$(git -C /build/motor rev-parse HEAD)" = "7d6db32e431b8b0d454a5e3037174b2cbdcd74a1"
+    && git -C /build/motor checkout --detach 038283ebf239f7e068706d6b34cbdff1d1d2af06 \
+    && test "$(git -C /build/motor rev-parse HEAD)" = "038283ebf239f7e068706d6b34cbdff1d1d2af06"
 
 COPY . /build/carmine
 

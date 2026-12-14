@@ -28,6 +28,17 @@ pub fn mix_seed(seed0: u64, seed1: u64, hand_no: u32) -> u64 {
     splitmix(seed0 ^ rotl17(seed1) ^ hand.wrapping_mul(0x9E3779B97F4A7C15))
 }
 
+/// Fold every revealed seed into one shuffle key. Order is seat order.
+pub fn mix_seeds(seeds: Span<u64>, hand_no: u32) -> u64 {
+    let mut mix: u64 = hand_no.into();
+    let mut i: u32 = 0;
+    while i < seeds.len() {
+        mix = splitmix(mix ^ *seeds.at(i));
+        i += 1;
+    }
+    mix
+}
+
 pub fn shuffle(seed: u64) -> Array<u8> {
     let mut deck: Array<u8> = ArrayTrait::new();
     let mut n: u32 = 0;
@@ -66,31 +77,37 @@ fn swap_at(deck: Array<u8>, i: u32, j: u32) -> Array<u8> {
     out
 }
 
-/// 0 if seat 0 wins, 1 if seat 1 wins, 2 on a tie.
-pub fn settle_winner(seed0: u64, seed1: u64, button: u8, hand_no: u32) -> u8 {
-    let deck = shuffle(mix_seed(seed0, seed1, hand_no));
-    let (a0, a1) = hole_of(@deck, button, 0);
-    let (b0, b1) = hole_of(@deck, button, 1);
-    let board = array![
-        *deck.at(5), *deck.at(6), *deck.at(7), *deck.at(9), *deck.at(11),
-    ];
-    let s0 = best7(a0, a1, @board);
-    let s1 = best7(b0, b1, @board);
-    if s0 > s1 {
-        0
-    } else if s1 > s0 {
-        1
-    } else {
-        2
-    }
+/// Score one seated hand. Deal starts left of the button and goes around `players` seats.
+pub fn seat_score(deck: @Array<u8>, button: u8, seat: u8, players: u8) -> u32 {
+    let (h0, h1) = hole_of(deck, button, seat, players);
+    let board = board_of(deck, players);
+    best7(h0, h1, @board)
 }
 
-fn hole_of(deck: @Array<u8>, button: u8, seat: u8) -> (u8, u8) {
-    if button == seat {
-        (*deck.at(0), *deck.at(2))
-    } else {
-        (*deck.at(1), *deck.at(3))
+fn board_of(deck: @Array<u8>, players: u8) -> Array<u8> {
+    let base: u32 = (players * 2).into();
+    array![
+        *deck.at(base + 1),
+        *deck.at(base + 2),
+        *deck.at(base + 3),
+        *deck.at(base + 5),
+        *deck.at(base + 7),
+    ]
+}
+
+fn hole_of(deck: @Array<u8>, button: u8, seat: u8, players: u8) -> (u8, u8) {
+    let mut order: u8 = 0;
+    let mut step: u8 = 1;
+    while step <= players {
+        let idx = (button + step) % players;
+        if idx == seat {
+            order = step - 1;
+        }
+        step += 1;
     }
+    let first: u32 = order.into();
+    let second: u32 = (players + order).into();
+    (*deck.at(first), *deck.at(second))
 }
 
 fn best7(h0: u8, h1: u8, board: @Array<u8>) -> u32 {
@@ -345,14 +362,14 @@ mod tests {
     fn deal_matches_the_motor() {
         let d = shuffle(mix_seed(7, 99, 1));
         assert(*d.at(0) == 5, 'h0');
-        assert(*d.at(2) == 16, 'h2');
-        assert(*d.at(1) == 2, 'o0');
-        assert(*d.at(3) == 43, 'o1');
-        assert(*d.at(5) == 48, 'b0');
-        assert(*d.at(6) == 45, 'b1');
-        assert(*d.at(7) == 47, 'b2');
-        assert(*d.at(9) == 38, 'b3');
-        assert(*d.at(11) == 50, 'b4');
+        assert(*d.at(8) == 34, 'hero');
+        assert(*d.at(17) == 7, 'hero2');
+        let board = super::board_of(@d, 9);
+        assert(*board.at(0) == 31, 'b0');
+        assert(*board.at(1) == 51, 'b1');
+        assert(*board.at(2) == 4, 'b2');
+        assert(*board.at(3) == 17, 'b3');
+        assert(*board.at(4) == 40, 'b4');
     }
 
     #[test]

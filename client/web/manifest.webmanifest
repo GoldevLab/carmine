@@ -1,7 +1,7 @@
 {
   "name": "Carmine",
   "short_name": "Carmine",
-  "description": "Hold'em heads-up contra Noir, en vertical y en horizontal.",
+  "description": "Hold'em de hasta nueve jugadores, en vertical y en horizontal.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

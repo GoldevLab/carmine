@@ -49,23 +49,43 @@ pub fn build_scene(snap: &Snapshot) -> Scene {
     push_room(&mut mesh);
     push_table(&mut mesh);
     push_bottles(&mut mesh);
-    push_bank(&mut mesh, 1.58, 0.92, snap.stacks[0], 0.0);
-    push_bank(&mut mesh, -1.68, -0.78, snap.stacks[1], PI);
-    if snap.bets[0] > 0 {
-        push_bet(&mut mesh, 0.88, 0.83, snap.bets[0]);
-    }
-    if snap.bets[1] > 0 {
-        push_bet(&mut mesh, -0.86, -0.79, snap.bets[1]);
+    for seat in 0..crate::rules::MAX_SEATS {
+        if !snap.live[seat] {
+            continue;
+        }
+        let angle = seat as f32 * TAU / crate::rules::MAX_SEATS as f32;
+        let rack_x = angle.sin() * 1.72;
+        let rack_z = angle.cos() * 0.92;
+        push_rack(
+            &mut mesh,
+            rack_x,
+            rack_z,
+            snap.stacks[seat],
+            angle,
+            0.055,
+            0.1,
+            4,
+            (0.0, 0.016),
+        );
+        if snap.bets[seat] > 0 {
+            push_bet(
+                &mut mesh,
+                angle.sin() * 0.92,
+                angle.cos() * 0.48,
+                snap.bets[seat],
+                angle,
+            );
+        }
     }
     if snap.pot > 0 {
         push_pot(&mut mesh, snap.pot);
     }
-    let button_at = if snap.button == 0 {
-        (1.08, 0.68)
-    } else {
-        (-1.08, -0.58)
-    };
-    push_button(&mut mesh, button_at.0, button_at.1);
+    let button_angle = snap.button as f32 * TAU / crate::rules::MAX_SEATS as f32;
+    push_button(
+        &mut mesh,
+        button_angle.sin() * 0.62,
+        button_angle.cos() * 0.34,
+    );
 
     // Overhead lamp meshes would block the portrait camera and shadow the cards.
     Scene {
@@ -168,19 +188,12 @@ fn push_bottle(mesh: &mut Mesh, x: f32, y: f32, z: f32, h: f32, color: [f32; 4])
 fn prop_batches() -> Vec<MeshBatch> {
     let props = crate::props::bar_props();
     let mut batches = Vec::new();
-    let chair_scale = 0.70 / props.chair.seat_y.max(0.08);
+    let chair_scale = 0.55 / props.chair.seat_y.max(0.08);
     let chair_lift = 0.0;
-    let seats = [
-        (0.0, crate::players::SEAT_Z + 0.06, 0.0),
-        (0.0, -crate::players::SEAT_Z + 0.04, PI),
-        (4.15, 1.05, -1.2),
-        (4.15, -1.05, -1.9),
-        (-4.15, 1.05, 1.2),
-        (-4.15, -1.05, 1.9),
-    ];
     let mut chairs = Vec::new();
-    for (x, z, yaw) in seats {
-        let turn = if props.chair.back_z < 0.0 { yaw + PI } else { yaw };
+    for seat in 0..crate::rules::MAX_SEATS {
+        let (x, z, yaw) = crate::players::seat_spot(seat);
+        let turn = if props.chair.back_z < 0.0 { yaw } else { yaw + PI };
         let model = Mat4::from_scale_rotation_translation(
             Vec3::splat(chair_scale),
             Quat::from_rotation_y(turn),
@@ -346,57 +359,112 @@ fn push_stitches(mesh: &mut Mesh, y: f32, rx: f32, rz: f32, n: u32) {
     }
 }
 
-fn chip_palette(amount: u32) -> ([f32; 4], [f32; 4]) {
-    if amount >= 500 {
-        ([0.42, 0.12, 0.48, 0.36], [0.78, 0.64, 0.22, 0.5])
-    } else if amount >= 100 {
-        ([0.08, 0.075, 0.07, 0.34], [0.72, 0.68, 0.58, 0.46])
-    } else if amount >= 25 {
-        ([0.07, 0.32, 0.15, 0.34], [0.78, 0.72, 0.52, 0.48])
-    } else if amount >= 5 {
-        ([0.58, 0.07, 0.09, 0.36], [0.82, 0.74, 0.55, 0.5])
-    } else {
-        ([0.78, 0.76, 0.7, 0.32], [0.16, 0.14, 0.12, 0.4])
+/// Casino values. A rack's chips add up to the stack, the bet, or the pot.
+const CHIP_VALUE: [u32; 5] = [500, 100, 25, 5, 1];
+const CHIP_FACE: [[f32; 4]; 5] = [
+    [0.46, 0.16, 0.52, 0.36],
+    [0.09, 0.085, 0.08, 0.34],
+    [0.06, 0.40, 0.18, 0.34],
+    [0.70, 0.09, 0.11, 0.36],
+    [0.86, 0.83, 0.74, 0.32],
+];
+const CHIP_SPOT: [[f32; 4]; 5] = [
+    [0.84, 0.68, 0.24, 0.5],
+    [0.78, 0.74, 0.62, 0.46],
+    [0.86, 0.78, 0.48, 0.48],
+    [0.90, 0.86, 0.78, 0.5],
+    [0.22, 0.16, 0.12, 0.4],
+];
+
+fn chip_counts(amount: u32) -> [u32; 5] {
+    let mut left = amount;
+    let mut counts = [0u32; 5];
+    for (i, value) in CHIP_VALUE.iter().enumerate() {
+        counts[i] = left / *value;
+        left %= *value;
     }
+    counts
 }
 
+fn chip_columns(amount: u32, max_stack: u32) -> Vec<(u32, usize)> {
+    let mut columns = Vec::new();
+    for (denom, count) in chip_counts(amount).into_iter().enumerate() {
+        let mut left = count;
+        while left > 0 {
+            let height = left.min(max_stack.max(1));
+            columns.push((height, denom));
+            left -= height;
+        }
+    }
+    columns
+}
+
+#[allow(dead_code)]
 fn push_bank(mesh: &mut Mesh, x: f32, z: f32, amount: u32, yaw: f32) {
-    let columns = [
-        (amount.min(800), 3, 9, 0.15),
-        (amount / 5, 2, 6, 0.13),
-    ];
-    let offsets = [(-0.16, 0.02), (0.14, -0.04)];
-    for (i, (value, min_n, max_n, radius)) in columns.iter().enumerate() {
-        let n = (*value / 20).clamp(*min_n + 1, *max_n + 6);
-        let (ox, oz) = rot(offsets[i].0, offsets[i].1, yaw);
-        push_stack(mesh, x + ox, z + oz, n, *radius, *value);
-    }
+    let fan = if z >= 0.0 { (0.0, 0.03) } else { (0.0, -0.03) };
+    push_rack(mesh, x, z, amount, yaw, 0.1, 0.208, 5, fan);
 }
 
-fn push_bet(mesh: &mut Mesh, x: f32, z: f32, amount: u32) {
-    let n = (amount / 10).clamp(1, 6);
-    push_stack(mesh, x, z, n, 0.1, amount);
+fn push_bet(mesh: &mut Mesh, x: f32, z: f32, amount: u32, yaw: f32) {
+    let fan = if z >= 0.0 { (0.012, 0.026) } else { (-0.012, -0.026) };
+    push_rack(mesh, x, z, amount, yaw, 0.084, 0.176, 4, fan);
 }
 
 fn push_pot(mesh: &mut Mesh, amount: u32) {
-    let n = (amount / 20).clamp(2, 7);
-    push_stack(mesh, -1.78, 0.0, n, 0.115, amount);
-    if amount >= 40 {
-        push_stack(mesh, -1.96, 0.16, (n / 2).max(2), 0.1, amount / 2);
+    push_rack(mesh, -0.78, 0.40, amount, 0.0, 0.09, 0.186, 5, (0.0, 0.026));
+}
+
+fn push_rack(
+    mesh: &mut Mesh,
+    x: f32,
+    z: f32,
+    amount: u32,
+    yaw: f32,
+    radius: f32,
+    spacing: f32,
+    max_stack: u32,
+    fan: (f32, f32),
+) {
+    let columns = chip_columns(amount, max_stack);
+    let last = columns.len().saturating_sub(1) as f32;
+    for (i, (height, denom)) in columns.iter().enumerate() {
+        let ox = (i as f32 - last * 0.5) * spacing;
+        let (dx, dz) = rot(ox, 0.0, yaw);
+        push_stack(mesh, x + dx, z + dz, *height, radius, *denom, fan);
     }
 }
 
-fn push_stack(mesh: &mut Mesh, x: f32, z: f32, n: u32, radius: f32, amount: u32) {
-    push_disc(mesh, x + 0.03, FELT_Y + 0.006, z + 0.02, radius * 1.15, radius * 1.05, SHADOW, 20);
-    let (face, spot) = chip_palette(amount);
+fn push_stack(
+    mesh: &mut Mesh,
+    x: f32,
+    z: f32,
+    n: u32,
+    radius: f32,
+    denom: usize,
+    fan: (f32, f32),
+) {
+    push_disc(
+        mesh,
+        x + 0.03,
+        FELT_Y + 0.006,
+        z + 0.02,
+        radius * 1.15,
+        radius * 1.05,
+        SHADOW,
+        20,
+    );
+    let face = CHIP_FACE[denom];
+    let spot = CHIP_SPOT[denom];
     let clay = [face[0] * 0.55, face[1] * 0.55, face[2] * 0.55, face[3]];
     for i in 0..n {
+        let cx = x + fan.0 * i as f32;
+        let cz = z + fan.1 * i as f32;
         let y0 = 0.822 + i as f32 * 0.028;
         let y1 = y0 + 0.022;
-        push_ring(mesh, y0, y1, radius, radius, radius, radius, clay, x, z);
-        push_edge_spots(mesh, x, z, y0, y1, radius, spot);
-        push_disc(mesh, x, y1, z, radius, radius, clay, 28);
-        push_disc(mesh, x, y1 + 0.001, z, radius * 0.78, radius * 0.78, face, 28);
+        push_ring(mesh, y0, y1, radius, radius, radius, radius, clay, cx, cz);
+        push_edge_spots(mesh, cx, cz, y0, y1, radius, spot);
+        push_disc(mesh, cx, y1, cz, radius, radius, clay, 28);
+        push_disc(mesh, cx, y1 + 0.001, cz, radius * 0.78, radius * 0.78, face, 28);
         push_annulus(
             mesh,
             y1 + 0.002,
@@ -406,10 +474,10 @@ fn push_stack(mesh: &mut Mesh, x: f32, z: f32, n: u32, radius: f32, amount: u32)
             radius * 0.88,
             spot,
             28,
-            x,
-            z,
+            cx,
+            cz,
         );
-        push_face_spots(mesh, x, z, y1 + 0.002, radius, spot);
+        push_face_spots(mesh, cx, cz, y1 + 0.002, radius, spot);
     }
 }
 
@@ -699,4 +767,37 @@ fn quad(mesh: &mut Mesh, a: Vec3, b: Vec3, c: Vec3, d: Vec3, color: [f32; 4]) {
     }
     mesh.indices
         .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{chip_columns, chip_counts, CHIP_VALUE};
+
+    fn rack_value(amount: u32) -> u32 {
+        chip_counts(amount)
+            .iter()
+            .zip(CHIP_VALUE)
+            .map(|(count, value)| count * value)
+            .sum()
+    }
+
+    #[test]
+    fn chip_racks_add_up_to_the_balance() {
+        for amount in 0..=2400 {
+            assert_eq!(rack_value(amount), amount, "amount {amount}");
+            let columns = chip_columns(amount, 5);
+            let mut back = 0u32;
+            for (height, denom) in columns {
+                assert!(height >= 1 && height <= 5);
+                back += height * CHIP_VALUE[denom];
+            }
+            assert_eq!(back, amount);
+        }
+        assert_eq!(chip_counts(990), [1, 4, 3, 3, 0]);
+        assert_eq!(chip_counts(980), [1, 4, 3, 1, 0]);
+        assert_eq!(chip_counts(30), [0, 0, 1, 1, 0]);
+        assert_eq!(chip_counts(10), [0, 0, 0, 2, 0]);
+        assert_eq!(chip_counts(20), [0, 0, 0, 4, 0]);
+        assert!(chip_columns(0, 5).is_empty());
+    }
 }
