@@ -1,16 +1,16 @@
 # Carmine
 
-Hold'em heads-up. La mesa la dibuja el motor de Astral Clash. El contrato de Cairo cobra la mano.
+Hold'em heads-up. La mesa la dibuja el motor de Astral Clash. La mano en vivo la resuelve la mesa local del cliente: reparte, apuesta y paga con el proceso que muestra las cartas.
 
 La pantalla manda una acción: no ir, pasar, igualar, subir, mitad, pozo o all in. No manda cartas, ni el pozo, ni un ganador.
 
-La mesa online está en https://carmine-poker.fly.dev. Para entrar con dinero se conecta Ready y el stack es todo el STRK de esa wallet; esa mesa todavía no firma transferencias, porque el contrato no custodia el token. La demo contra Noir usa 1000 fichas de prueba y no pide la wallet. El contrato sigue en local.
+La mesa está en https://carmine-poker.fly.dev. La entrada tiene tres botones. Sepolia conecta Ready en la testnet y el stack usa el STRK de prueba de esa cuenta; esa mesa todavía no firma transferencias, porque el contrato no está publicado. On-chain explica la apertura por jugador y no cobra hasta que el mundo esté en la red. La demo contra Noir usa 1000 fichas de prueba y no pide la wallet. Si una pila de la demo queda en cero, solo esa pila vuelve a 1000.
 
-## Cómo se cierra una mano
+Cuando el mundo esté publicado, quien abre una mesa paga el gas, 2 STRK de apertura y su buy-in. El rival deposita el mismo buy-in. De cada pot se aparta un 5%: el 60% de ese corte es para quien abrió la mesa y el 40% para la wallet de desarrollo `0x01216C638b9FeE4A5882ef1ba60d6Fc874ecD0E306F5Ed550BbDB2F8d1A0e728`. El cash out devuelve el stack que quede.
 
-Los dos jugadores comprometen `poseidon(semilla, sal)` antes de apostar. El hash 0 se rechaza. En el showdown cada uno revela la suya. El contrato recomputa el hash, baraja con las dos semillas y paga al evaluador. Un fold paga sin abrir las cartas.
+## Cómo cierra una mano la mesa local
 
-En una L2 pública, la baraja no se calcula en la transacción de reparto: el rastro la dejaría a la vista. Por eso las cartas no se guardan en el modelo. La mesa local, dentro del motor, sí las muestra, porque las dos semillas viven en ese proceso y la interfaz no puede editarlas.
+Cada mano sale de dos semillas del proceso. El showdown abre las dos manos. Un fold paga sin abrir la otra. El contrato de Cairo en `contracts` repite ese cierre: los dos jugadores comprometen `poseidon(semilla, sal)`, el hash 0 se rechaza, y en el showdown el contrato recomputa el hash, baraja y paga. También custodia el buy-in, cobra la apertura y reparte el corte del pot. Ese contrato no es la mesa publicada.
 
 ## Jugar
 
@@ -29,4 +29,4 @@ export PATH="$HOME/.asdf/shims:$PATH"
 sozo test
 ```
 
-`dojo_dev.toml` apunta a Katana local. No está desplegado.
+`dojo_dev.toml` apunta a Katana local. No está desplegado en Sepolia ni en mainnet. Declarar las cuatro clases de Carmine, con el gas de hoy, sale en unos 50,6 STRK en Sepolia y unos 45,9 STRK en mainnet. Ese declare es único. Abrir cada mesa después lo paga el jugador que la crea.

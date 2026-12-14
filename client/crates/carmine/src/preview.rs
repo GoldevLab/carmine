@@ -28,7 +28,7 @@ fn preview_deck() -> anyhow::Result<()> {
     engine.post = session::POST;
     let id = engine.add_character(&device, &queue, &deck::mesh()?)?;
     engine.set_character_palette(&queue, id, &deck::poses(&snap));
-    for (width, height, scale) in [(1280, 720, 1.), (768, 1664, 2.)] {
+    for (width, height, scale) in [(1280, 720, 1.), (768, 1664, 2.), (1024, 526, 1.)] {
         let target = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("deck preview"),
             size: wgpu::Extent3d {

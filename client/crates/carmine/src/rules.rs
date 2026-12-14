@@ -59,7 +59,7 @@ impl Card {
         const RANKS: [&str; 13] = [
             "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A",
         ];
-        const SUITS: [&str; 4] = ["s", "h", "d", "c"];
+        const SUITS: [&str; 4] = ["♠", "♥", "♦", "♣"];
         format!(
             "{}{}",
             RANKS[self.rank() as usize],
@@ -131,6 +131,8 @@ pub struct Snapshot {
     pub all_in_ok: bool,
     /// A busted Ready table does not print a new stack.
     pub session_over: bool,
+    /// Hero's made hand once five cards are visible. Empty before the flop.
+    pub made: String,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -325,16 +327,33 @@ impl Table {
             pot_ok,
             all_in_ok,
             session_over: self.session_over(),
+            made: self.made_hand(),
         }
+    }
+
+    fn made_hand(&self) -> String {
+        if self.shown < 3 {
+            return String::new();
+        }
+        let mut cards = vec![self.seats[0].hole[0], self.seats[0].hole[1]];
+        for id in self.board_ids().into_iter().take(self.shown) {
+            cards.push(Card::from_id(id));
+        }
+        if cards.len() < 5 {
+            return String::new();
+        }
+        category_name(hand_score(&cards)).to_owned()
     }
 
     fn start_hand(&mut self) {
         let mut rebuy = false;
-        if self.practice && self.hand_no > 0 && (self.seats[0].stack == 0 || self.seats[1].stack == 0)
-        {
-            self.seats[0].stack = STARTING_STACK;
-            self.seats[1].stack = STARTING_STACK;
-            rebuy = true;
+        if self.practice && self.hand_no > 0 {
+            for seat in &mut self.seats {
+                if seat.stack == 0 {
+                    seat.stack = STARTING_STACK;
+                    rebuy = true;
+                }
+            }
         }
         if self.hand_no > 0 {
             self.button = 1 - self.button;
@@ -1219,6 +1238,7 @@ mod tests {
         assert!(table.snapshot().opp.is_some());
         assert!(table.revealed);
         assert_eq!(table.chips(), 2000);
+        assert!(!table.snapshot().made.is_empty());
     }
 
     #[test]
@@ -1387,6 +1407,7 @@ mod tests {
     fn random_hands_keep_every_chip() {
         let mut table = Table::from_seed(42);
         let mut rng = 0x1234_u64;
+        let mut chips = 2000;
         for _hand in 0..60 {
             let mut guard = 0;
             while table.street != Street::Done {
@@ -1394,7 +1415,7 @@ mod tests {
                 assert!(guard < 40, "mano atascada en {:?}", table.street);
                 if table.dealing() {
                     assert!(table.deal_next());
-                    assert_eq!(table.chips(), 2000);
+                    assert_eq!(table.chips(), chips);
                     continue;
                 }
                 let seat = table.turn;
@@ -1418,12 +1439,33 @@ mod tests {
                         assert!(table.apply(seat, Action::Fold), "sin jugada legal");
                     }
                 }
-                assert_eq!(table.chips(), 2000);
+                assert_eq!(table.chips(), chips);
             }
             assert!(table.snapshot().done);
+            let refill = 1000
+                * table
+                    .seats
+                    .iter()
+                    .filter(|seat| seat.stack == 0)
+                    .count() as u32;
             assert!(table.next_hand());
-            assert_eq!(table.chips(), 2000);
+            chips += refill;
+            assert_eq!(table.chips(), chips);
         }
+    }
+
+    #[test]
+    fn a_busted_practice_seat_is_the_only_one_refilled() {
+        let mut table = Table::from_seed(4);
+        table.seats[0].stack = 0;
+        table.seats[1].stack = 1400;
+        table.street = Street::Done;
+        table.hand_no = 1;
+        assert!(table.next_hand());
+        let snap = table.snapshot();
+        assert_eq!(snap.stacks[1] + snap.bets[1], 1400);
+        assert_eq!(snap.stacks[0] + snap.bets[0], STARTING_STACK);
+        assert_eq!(table.chips(), 2400);
     }
 
     #[test]

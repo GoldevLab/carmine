@@ -221,7 +221,28 @@ def render():
     <rect width="100%" height="100%" fill="{PAPER}"/>{cells}</svg>'''
     data = check_output(["rsvg-convert", "-z", "2"], input=svg.encode())
     image = Image.open(BytesIO(data)).resize((2048, 2464), Image.Resampling.LANCZOS)
-    image.convert("RGBA").save(Path(__file__).with_name("deck.png"), optimize=True)
+    round_cards(image.convert("RGBA")).save(Path(__file__).with_name("deck.png"), optimize=True)
+
+
+def round_cards(image):
+    """Punch antialiased poker corners. The mesh follows the same radius."""
+    radius = 0.032 / 0.28 * 120.0
+    feather = 1.6
+    pixels = image.load()
+    for tile in range(53):
+        ox = 8 + (tile % 8) * 256
+        oy = 8 + (tile // 8) * 352
+        for y in range(336):
+            py = y + 0.5 - 168.0
+            for x in range(240):
+                px = x + 0.5 - 120.0
+                qx = abs(px) - 120.0 + radius
+                qy = abs(py) - 168.0 + radius
+                dist = (max(qx, 0.0) ** 2 + max(qy, 0.0) ** 2) ** 0.5 + min(max(qx, qy), 0.0) - radius
+                cover = min(1.0, max(0.0, 0.5 - dist / feather))
+                r, g, b, a = pixels[ox + x, oy + y]
+                pixels[ox + x, oy + y] = (r, g, b, int(round(a * cover)))
+    return image
 
 
 if __name__ == "__main__":

@@ -49,7 +49,7 @@ fn atlas() -> Result<Image> {
 
 pub(crate) fn mesh() -> Result<Avatar> {
     let image = atlas()?;
-    let outline = round_outline(HX, HZ, RADIUS, 6);
+    let outline = round_outline(HX, HZ, RADIUS, 18);
     let count = outline.len() as u32;
     let mut vertices = Vec::with_capacity(PARTS * (1 + 3 * outline.len()));
     let mut indices = Vec::with_capacity(PARTS * 9 * outline.len());
@@ -115,7 +115,9 @@ pub(crate) fn mesh() -> Result<Avatar> {
             base_color: [0.60, 0.68, 0.78, 1.],
             shade_color: [0.78, 0.78, 0.82],
             texture: Some(0),
-            alpha: AlphaMode::Opaque,
+            // The atlas corners are transparent. Cutout coverage keeps the
+            // printed edge smooth instead of stair-stepping the felt.
+            alpha: AlphaMode::Mask(0.42),
             double_sided: false,
             order: 0,
             #[cfg(feature = "extended-lighting")]
@@ -132,8 +134,9 @@ pub(crate) fn mesh() -> Result<Avatar> {
     })
 }
 
-fn pose(x: f32, z: f32, yaw: f32, lift: f32) -> Mat4 {
-    Mat4::from_rotation_translation(
+fn pose(x: f32, z: f32, yaw: f32, lift: f32, scale: f32) -> Mat4 {
+    Mat4::from_scale_rotation_translation(
+        Vec3::splat(scale),
         Quat::from_rotation_y(-yaw),
         Vec3::new(x, FELT_Y + THICKNESS + 0.009 + lift, z),
     )
@@ -147,15 +150,17 @@ pub(crate) fn poses(snap: &Snapshot) -> [Mat4; PARTS] {
         0.
     };
     for (i, side) in [-1., 1.].into_iter().enumerate() {
-        cards[snap.hero[i].id() as usize] = pose(side * 0.34, 0.92, side * 0.09, lift);
+        // Hole cards are a little smaller so they sit between the board and the
+        // gold line. Full size at the old seat crossed the rail.
+        cards[snap.hero[i].id() as usize] = pose(side * 0.34, 0.72, side * 0.09, lift, 0.84);
         let opponent = snap.opp.map_or(BACK + i, |hand| hand[i].id() as usize);
-        cards[opponent] = pose(side * 0.327, -0.94, -side * 0.055, 0.);
+        cards[opponent] = pose(side * 0.30, -0.80, -side * 0.055, 0., 0.84);
     }
     for (i, card) in snap.board.iter().enumerate() {
         let x = (i as f32 - (snap.board.len() - 1) as f32 * 0.5) * 0.6;
-        cards[card.id() as usize] = pose(x, -0.015, 0., 0.);
+        cards[card.id() as usize] = pose(x, -0.06, 0., 0., 1.);
     }
-    cards[SHOE] = pose(1.9, -0.09, 0.18, PILE_HEIGHT);
+    cards[SHOE] = pose(1.9, -0.09, 0.18, PILE_HEIGHT, 1.);
     cards
 }
 
@@ -188,6 +193,8 @@ mod tests {
                 let ink = &tile[84][27 * 4..][..3];
                 assert!(ink[1] < 50 && ink[2] < 80, "missing suit: {card:?}");
                 assert_eq!(ink[0] > 100, card.red(), "wrong ink: {card:?}");
+                assert!(tile[0][3] < 8, "hard corner on {}", card.label());
+                assert_eq!(tile[168][120 * 4 + 3], 255, "face alpha: {}", card.label());
                 if card.rank() <= 8 {
                     assert_eq!(count_pips(&tile), card.rank() + 2, "{}", card.label());
                 }
@@ -246,6 +253,21 @@ mod tests {
         for id in [0, 25, 8, 9, 10, 11, 12, SHOE] {
             assert_ne!(up[id], hidden());
             assert_eq!(up[id], down[id]);
+        }
+    }
+
+    #[test]
+    fn hole_cards_stay_inside_the_gold_line() {
+        let snap = Table::new().snapshot();
+        let cards = poses(&snap);
+        let reach = 0.84 * (HX * 0.09_f32.sin().abs() + HZ * 0.09_f32.cos());
+        for card in snap.hero {
+            let z = cards[card.id() as usize].w_axis.z;
+            assert!(z.abs() + reach < 1.18, "hero card at z={z}");
+        }
+        for part in [BACK, BACK + 1] {
+            let z = cards[part].w_axis.z;
+            assert!(z.abs() + reach < 1.18, "opponent card at z={z}");
         }
     }
 }

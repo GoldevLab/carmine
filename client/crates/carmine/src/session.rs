@@ -8,8 +8,8 @@ use winit::window::Window;
 
 use crate::{rules::Snapshot, table_scene::deck};
 
-// The table already has MSAA and the deck has mipmaps. A second blur
-// after the ink is printed washes out the small indices on the far side.
+// MSAA is already on. A short edge soften cleans the card silhouettes
+// without washing the printed indices.
 pub(super) const POST: PostSettings = PostSettings {
     exposure: 0.7,
     bloom: 0.012,
@@ -18,7 +18,7 @@ pub(super) const POST: PostSettings = PostSettings {
     #[cfg(feature = "extended-lighting")]
     grade_mix: 0.35,
     #[cfg(feature = "extended-lighting")]
-    fxaa: 0.0,
+    fxaa: 0.7,
 };
 
 pub struct Session {

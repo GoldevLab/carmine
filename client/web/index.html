@@ -130,7 +130,8 @@
         color: #ffd0c8;
         min-height: 1.2em;
       }
-      #wallet-card {
+      #wallet-card,
+      #chain-card {
         display: flex;
         flex-direction: column;
         gap: 8px;
@@ -140,8 +141,19 @@
         background: rgba(8, 2, 3, 0.72);
         border: 1px solid rgba(237, 194, 97, 0.28);
       }
-      #wallet-card[hidden] {
+      #wallet-card[hidden],
+      #chain-card[hidden] {
         display: none;
+      }
+      #chain-card p {
+        margin: 0;
+        color: var(--muted);
+        font-size: 0.86rem;
+        line-height: 1.45;
+      }
+      #chain-card strong {
+        color: var(--gold);
+        font-weight: 650;
       }
       #wallet-addr,
       #wallet-bal {
@@ -208,14 +220,22 @@
       <div class="sheet">
         <h1 id="gate-title" class="brand">CARMINE</h1>
         <p class="sub">HOLD'EM · HEADS-UP</p>
-        <p class="lead">Para jugar con dinero conectas Ready. La demo contra Noir usa fichas de prueba.</p>
-        <button id="ready-btn" type="button">Conectar Ready</button>
-        <p class="hint">El stack es todo el STRK de esa wallet.</p>
+        <p class="lead">Tres entradas: Sepolia con Ready, on-chain cuando el contrato esté publicado, y la demo contra Noir.</p>
+        <button id="sepolia-btn" type="button">Jugar en Sepolia</button>
+        <p class="hint">Ready en la testnet de Starknet. El stack usa el STRK de Sepolia de esa cuenta.</p>
         <div id="wallet-card" hidden>
           <p id="wallet-addr"></p>
           <p id="wallet-bal"></p>
-          <p id="wallet-note">La mesa convierte ese saldo en fichas. No se firma una transferencia: el contrato todavía no custodia el STRK.</p>
+          <p id="wallet-note">La mesa convierte ese STRK de prueba en fichas. No se firma una transferencia: el contrato todavía no custodia el token.</p>
           <button id="enter-btn" type="button">Entrar a la mesa</button>
+        </div>
+        <button id="chain-btn" class="ghost" type="button">Jugar on-chain</button>
+        <p class="hint">Quien abre la mesa paga esa apertura. El desarrollo cobra al abrir y un corte del pot.</p>
+        <div id="chain-card" hidden>
+          <p><strong>El contrato todavía no está en Starknet.</strong> Hasta publicarlo, esta entrada no cobra ni abre una mesa on-chain.</p>
+          <p>Las clases se publican una sola vez. Después, cada jugador que quiera mesa nueva la abre él: paga el gas de esa apertura, <strong>2 STRK</strong> de apertura y su buy-in, mínimo <strong>1 STRK</strong>. El rival deposita el mismo buy-in al sentarse. El STRK queda en el contrato hasta el cash out.</p>
+          <p>De cada pot sale un <strong>5%</strong>. El <strong>60%</strong> de ese corte es para quien abrió la mesa y el <strong>40%</strong> para desarrollo. Cuanto más STRK mueve el pot, mayor es ese premio.</p>
+          <p>En Sepolia, la apertura y el corte de desarrollo llegan a <strong>0x0121…e728</strong>. Esa wallet tiene ahora unos 100 STRK de prueba. El declare de las 4 clases, unos 50,6 STRK en Sepolia, es un pago único y no se repite por mesa.</p>
         </div>
         <button id="demo-btn" class="ghost" type="button">Demo vs CPU</button>
         <p class="hint">1000 fichas falsas contra Noir. No pide la wallet.</p>
@@ -331,7 +351,7 @@
           } catch (_) {}
           if (id.toLowerCase().includes("ready") || id.toLowerCase().includes("argent")) return wallet;
         }
-        return walletAt("starknet");
+        return null;
       }
 
       function asAccounts(value) {
@@ -394,7 +414,7 @@
         const name = chainText(id).toUpperCase();
         if (name.includes("SEPOLIA")) return SEPOLIA;
         if (name.includes("MAIN")) return MAINNET;
-        return { name: "Starknet", rpc: MAINNET.rpc.concat(SEPOLIA.rpc) };
+        return null;
       }
 
       async function readStrk(rpcList, account) {
@@ -469,14 +489,45 @@
 
       document.getElementById("demo-btn").addEventListener("click", () => {
         say("");
+        pending = null;
         start({ demo: true, buyMicro: 0, tag: "DEMO  ·  SALDO DE PRUEBA" });
       });
 
-      const readyBtn = document.getElementById("ready-btn");
+      const sepoliaBtn = document.getElementById("sepolia-btn");
+      const chainBtn = document.getElementById("chain-btn");
+      const chainCard = document.getElementById("chain-card");
       const enterBtn = document.getElementById("enter-btn");
-      readyBtn.addEventListener("click", async () => {
+
+      async function chainNow(wallet) {
+        try {
+          return chainOf(await wallet.request({ type: "wallet_requestChainId" }));
+        } catch (_) {
+          return null;
+        }
+      }
+
+      async function switchToSepolia(wallet) {
+        const tries = ["SN_SEPOLIA", "0x534e5f5345504f4c4941"];
+        let last = null;
+        for (const chainId of tries) {
+          try {
+            await wallet.request({ type: "wallet_switchStarknetChain", params: { chainId } });
+            return;
+          } catch (err) {
+            last = err;
+          }
+        }
+        const code = last && (last.code || last.message);
+        if (code === 4001 || code === "USER_REJECTED" || String(code).toLowerCase().includes("reject")) {
+          throw new Error("Cambio a Sepolia cancelado.");
+        }
+        throw new Error("Ready no cambió a Sepolia. Pon la wallet en la testnet y vuelve a entrar.");
+      }
+
+      sepoliaBtn.addEventListener("click", async () => {
         say("");
-        readyBtn.disabled = true;
+        chainCard.hidden = true;
+        sepoliaBtn.disabled = true;
         try {
           const wallet = findReady();
           if (!wallet) {
@@ -484,22 +535,26 @@
             return;
           }
           const [account] = await accountsOf(wallet);
-          let chain = { name: "Starknet", rpc: MAINNET.rpc.concat(SEPOLIA.rpc) };
-          try {
-            const id = await wallet.request({ type: "wallet_requestChainId" });
-            chain = chainOf(id);
-          } catch (_) {}
+          let chain = await chainNow(wallet);
+          if (!chain || chain.name !== "Sepolia") {
+            await switchToSepolia(wallet);
+            chain = await chainNow(wallet);
+          }
+          if (!chain || chain.name !== "Sepolia") {
+            say("Ready tiene que estar en Sepolia para esta mesa.");
+            return;
+          }
           const parts = await readStrk(chain.rpc, account);
           const raw = rawBalance(parts);
-          walletAddr.textContent = shortAddr(account) + " · " + chain.name;
+          walletAddr.textContent = shortAddr(account) + " · Sepolia";
           walletBal.textContent = formatStrk(raw) + " STRK";
           walletCard.hidden = false;
           const buyMicro = toMicro(raw);
-          const tag = "READY  ·  " + shortAddr(account) + "  ·  " + formatStrk(raw);
+          const tag = "SEPOLIA  ·  " + shortAddr(account) + "  ·  " + formatStrk(raw);
           if (buyMicro < 1) {
             pending = null;
             enterBtn.disabled = true;
-            say("Esta cuenta no tiene bastante STRK en " + chain.name + ". Puedes entrar en la demo.");
+            say("Esta cuenta no tiene bastante STRK de Sepolia. El faucet da STRK de prueba, o puedes entrar en la demo.");
             return;
           }
           enterBtn.disabled = false;
@@ -507,15 +562,23 @@
           say("");
         } catch (err) {
           pending = null;
-          say(err && err.message ? err.message : "No se pudo conectar Ready.");
+          say(err && err.message ? err.message : "No se pudo conectar Ready en Sepolia.");
         } finally {
-          readyBtn.disabled = false;
+          sepoliaBtn.disabled = false;
         }
+      });
+
+      chainBtn.addEventListener("click", () => {
+        say("");
+        pending = null;
+        walletCard.hidden = true;
+        chainCard.hidden = false;
+        chainCard.scrollIntoView({ block: "nearest" });
       });
 
       document.getElementById("enter-btn").addEventListener("click", () => {
         if (!pending || pending.demo || !(pending.buyMicro >= 1)) {
-          say("Conecta Ready con STRK antes de entrar.");
+          say("Conecta Ready en Sepolia con STRK antes de entrar.");
           return;
         }
         start(pending);

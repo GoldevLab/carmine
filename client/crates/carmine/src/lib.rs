@@ -75,6 +75,27 @@ impl Bank {
             format!("{amount} STRK")
         }
     }
+
+    fn note(&self, note: &str) -> String {
+        if self.demo {
+            return note.to_owned();
+        }
+        for (prefix, suffix) in [
+            ("Apuestas ", "."),
+            ("Subes a ", "."),
+            ("Noir apuesta ", "."),
+            ("Noir sube a ", "."),
+        ] {
+            if let Some(rest) = note.strip_prefix(prefix) {
+                if let Some(raw) = rest.strip_suffix(suffix) {
+                    if let Ok(chips) = raw.parse::<u32>() {
+                        return format!("{prefix}{}{suffix}", self.with_unit(chips));
+                    }
+                }
+            }
+        }
+        note.to_owned()
+    }
 }
 
 fn format_strk(micro: u128) -> String {
@@ -228,7 +249,16 @@ impl App {
 
     fn on_key(&mut self, code: KeyCode) {
         let snap = self.table.snapshot();
-        if snap.dealing || (!snap.done && snap.turn != 0) {
+        if snap.dealing {
+            return;
+        }
+        if snap.done {
+            if matches!(code, KeyCode::KeyN | KeyCode::Enter) && !snap.session_over {
+                self.press(Click::Next);
+            }
+            return;
+        }
+        if snap.turn != 0 {
             return;
         }
         let click = match code {
@@ -238,10 +268,20 @@ impl App {
             KeyCode::KeyH => Click::Half,
             KeyCode::KeyP => Click::Pot,
             KeyCode::KeyA => Click::AllIn,
-            KeyCode::KeyN | KeyCode::Enter if snap.done && !snap.session_over => Click::Next,
             _ => return,
         };
         self.press(click);
+    }
+
+    fn pointer_cursor(&self) -> [f32; 2] {
+        let Some(session) = self.session.as_ref() else {
+            return self.cursor;
+        };
+        let (width, height, _) = present_size(session.window());
+        let inner = session.window().inner_size();
+        let sx = width as f32 / inner.width.max(1) as f32;
+        let sy = height as f32 / inner.height.max(1) as f32;
+        [self.cursor[0] * sx, self.cursor[1] * sy]
     }
 
     fn frame(&mut self) {
@@ -320,7 +360,7 @@ fn table_view(w: f32, h: f32, scale: f32, time: f32, dt: f32) -> FrameView {
     let narrow = (1.35 - aspect).clamp(0., 1.);
     let eye = Vec3::new(0., 4.75 + 2.2 * narrow, 2.27 - 1.05 * narrow);
     let target = Vec3::new(0., 0.74, 0.04);
-    let half_height: f32 = if h / scale.max(1.) < 520. {
+    let half_height: f32 = if h / scale.max(1.) < 560. {
         2.25
     } else {
         2.0
@@ -469,13 +509,13 @@ impl ApplicationHandler<Boot> for App {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 if button == MouseButton::Left && state == ElementState::Pressed {
-                    self.click_at(self.cursor);
+                    self.click_at(self.pointer_cursor());
                 }
             }
             WindowEvent::Touch(touch) => {
                 self.cursor = [touch.location.x as f32, touch.location.y as f32];
                 if touch.phase == winit::event::TouchPhase::Started {
-                    self.click_at(self.cursor);
+                    self.click_at(self.pointer_cursor());
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
@@ -596,10 +636,15 @@ fn draw_ui(
     } else if snap.session_over {
         format!("{}  ·  No hay otra mano.", snap.note)
     } else {
-        snap.note.clone()
+        bank.note(&snap.note)
+    };
+    let made = if snap.made.is_empty() {
+        String::new()
+    } else {
+        format!("   {}", snap.made.to_uppercase())
     };
     let hero_line = format!(
-        "TÚ  {hero}   {}   apuesta {}",
+        "TÚ  {hero}   {}   apuesta {}{made}",
         bank.with_unit(snap.stacks[0]),
         bank.amount(snap.bets[0])
     );
@@ -697,7 +742,7 @@ fn draw_ui(
     let rows = if lw < 700.0 { (labels.len() as f32 / 3.0).ceil().max(1.0) } else { 1.0 };
     let gap = 8.0;
     let bw = ((lw - m * 2.0 - gap * (cols - 1.0)) / cols).clamp(76.0, 156.0);
-    let short = lh < 520.0;
+    let short = lh < 560.0;
     let bh = if rows > 1.0 {
         if short { 40.0 } else { 48.0 }
     } else if short {
@@ -807,5 +852,9 @@ mod bank_tests {
         assert_eq!(bank.amount(10), "0.125");
         assert_eq!(bank.with_unit(0), "0 STRK");
         assert_eq!(Bank::demo().amount(20), "20");
+        assert_eq!(Bank::demo().note("Apuestas 20."), "Apuestas 20.");
+        assert_eq!(bank.note("Apuestas 20."), "Apuestas 0.25 STRK.");
+        assert_eq!(bank.note("Noir sube a 40."), "Noir sube a 0.5 STRK.");
+        assert_eq!(bank.note("Ciegas en el pozo."), "Ciegas en el pozo.");
     }
 }

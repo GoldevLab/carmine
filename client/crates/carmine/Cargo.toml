@@ -1,6 +1,6 @@
 [package]
 name = "carmine"
-description = "Heads-up hold'em on the Astral Clash motor. Cairo settles the hand."
+description = "Heads-up hold'em on the Astral Clash motor. The live table settles the hand."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

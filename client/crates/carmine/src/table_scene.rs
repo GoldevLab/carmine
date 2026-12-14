@@ -191,7 +191,7 @@ fn push_bank(mesh: &mut Mesh, x: f32, z: f32, amount: u32, yaw: f32) {
     ];
     let offsets = [(-0.16, 0.02), (0.14, -0.04)];
     for (i, (value, min_n, max_n, radius)) in columns.iter().enumerate() {
-        let n = (*value / 40).clamp(*min_n, *max_n);
+        let n = (*value / 20).clamp(*min_n + 1, *max_n + 6);
         let (ox, oz) = rot(offsets[i].0, offsets[i].1, yaw);
         push_stack(mesh, x + ox, z + oz, n, *radius, *value);
     }
