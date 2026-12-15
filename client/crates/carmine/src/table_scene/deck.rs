@@ -124,11 +124,8 @@ pub(crate) fn mesh() -> Result<Avatar> {
             alpha: AlphaMode::Mask(0.42),
             double_sided: false,
             order: 0,
-            #[cfg(feature = "extended-lighting")]
             shade_shift: 0.,
-            #[cfg(feature = "extended-lighting")]
             outline_width: 0.,
-            #[cfg(feature = "extended-lighting")]
             outline_color: [0.; 3],
         }],
         bounds_min: Vec3::new(-HX, -PILE_HEIGHT - THICKNESS, -HZ),

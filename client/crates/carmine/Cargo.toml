@@ -13,15 +13,11 @@ crate-type = ["cdylib", "rlib"]
 name = "carmine"
 path = "src/main.rs"
 
-[features]
-# The Docker build pins motor 414511b, before the extended scene and material fields.
-default = ["extended-lighting"]
-extended-lighting = []
-
 [dependencies]
 motor-core.workspace = true
 motor-gpu.workspace = true
 motor-assets.workspace = true
+motor-runtime.workspace = true
 anyhow.workspace = true
 glam.workspace = true
 log.workspace = true

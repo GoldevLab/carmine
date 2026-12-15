@@ -5,10 +5,9 @@ pub(crate) mod deck;
 use std::f32::consts::{PI, TAU};
 
 use glam::{Mat4, Quat, Vec3, Vec4};
-#[cfg(feature = "extended-lighting")]
-use motor_core::FillLight;
 use motor_core::{
-    empty_mesh, mesh_instance, Emitter, Instance, Mesh, MeshBatch, Scene, SkyStyle, Sun, Vertex,
+    empty_mesh, mesh_instance, Emitter, FillLight, Instance, Mesh, MeshBatch, Scene, SkyStyle, Sun,
+    Vertex,
 };
 
 use crate::rules::Snapshot;
@@ -120,7 +119,6 @@ pub fn build_scene(snap: &Snapshot) -> Scene {
             18,
         )],
         shadow_bounds: Some(Vec4::new(0.0, 1.1, -0.4, 7.6)),
-        #[cfg(feature = "extended-lighting")]
         fill_lights: [
             FillLight {
                 position: Vec3::new(0.0, 2.7, 0.1),
