@@ -9,9 +9,9 @@ RUN rustup target add wasm32-unknown-unknown \
     && cargo install wasm-bindgen-cli --version 0.2.130 --locked
 
 # Pin the published motor. A shallow clone of main breaks as soon as HEAD moves.
-RUN git clone https://github.com/GoldevLab/astral-clash-arena.git /build/motor \
-    && git -C /build/motor checkout --detach 038283ebf239f7e068706d6b34cbdff1d1d2af06 \
-    && test "$(git -C /build/motor rev-parse HEAD)" = "038283ebf239f7e068706d6b34cbdff1d1d2af06"
+RUN git clone https://github.com/GoldevLab/motor.git /build/motor \
+    && git -C /build/motor checkout --detach 168b937da8fe58addd70da2448ef5734aad33764 \
+    && test "$(git -C /build/motor rev-parse HEAD)" = "168b937da8fe58addd70da2448ef5734aad33764"
 
 COPY . /build/carmine
 
